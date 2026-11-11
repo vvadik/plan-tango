@@ -1,6 +1,6 @@
 {
   "name": "plan-tango",
-  "version": "0.7.0",
-  "description": "Auto-converge a Claude-written plan via Codex (gpt-5) review iterations until clean ALLOW or max-iter.",
+  "version": "0.8.0",
+  "description": "Auto-converge plans with selectable Codex or Kimi reviewers from Claude, Kimi, or Codex hosts.",
   "author": { "name": "Egor Sokolov" }
 }

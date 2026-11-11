@@ -3,6 +3,19 @@
 All notable changes to plan-tango are documented here.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] — 2026-11-11
+
+### Added
+- Universal host adapters for Kimi Code, Codex, and Claude Code, with interactive reviewer selection and per-host defaults.
+- Reviewer registry with normalized Codex and Kimi execution, read-only Kimi agent profile, fresh/continue sessions, retries, and structured errors.
+- Layered shared/host/reviewer configuration, atomic settings writer, self-contained Open Agent Skill installer, and model-free doctor fixtures.
+- Release-pinned Kimi/Codex installation and upgrades directly from the `vvadik/plan-tango` GitHub repository through `npx`, without a local checkout.
+
+### Changed
+- Shared workflow, state, ledger, locks, snapshots, and workspace are reviewer-neutral and derive from the concrete plan path rather than `~/.claude`.
+- Claude plugin scripts are compatibility entrypoints into `plugins/plan-tango/core/`; `/plan-tango:tango`, legacy Claude config, and the optional Opus final-check remain supported.
+- Resume pins the original reviewer and accepts legacy Codex thread ids. Configuration cannot weaken reviewer sandbox or tool restrictions.
+
 ## [0.7.0] — 2026-07-11
 
 ### Breaking changes

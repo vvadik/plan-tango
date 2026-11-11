@@ -1,101 +1,131 @@
-<p align="center">
-  <img src="docs/hero.webp" alt="plan-tango — Claude and Codex dancing on one plan" width="640">
-</p>
+# plan-tango
 
-<h1 align="center">plan-tango</h1>
+[Russian](README.ru.md) · version 0.8.0 · MIT
 
-<p align="center">
-  <em>A Claude Code plugin that runs a Claude ↔ Codex plan-review loop on its own.<br>
-  Run one command, come back to a polished plan.</em>
-</p>
+plan-tango converges an implementation plan through an external AI review loop: the reviewer finds defects → the current CLI edits **only the plan** → the reviewer checks it again. The loop ends on a clean `ALLOW`, polish-only findings, or a deterministic stop condition.
 
-<p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/version-0.7.0-green" alt="Version 0.7.0">
-  <a href="README.ru.md"><img src="https://img.shields.io/badge/lang-ru-red" alt="Read in Russian"></a>
-</p>
+## Supported combinations
 
----
+| Current CLI (host/fixer) | Reviewer | Invocation |
+|---|---|---|
+| Kimi Code | Codex (default) or Kimi | `/skill:plan-tango` |
+| Codex | Kimi (default) or Codex | `$plan-tango` |
+| Claude Code | Codex (default) or Kimi | `/plan-tango:tango` |
 
-**plan-tango** is a Claude Code plugin that runs a plan-review loop between Claude and Codex (gpt-5) with a single command.
-
-More than once I've caught myself sending plans from Claude into Codex by hand. GPT's feedback is usually useful, and one round rarely closes it. So I'd write the plan, paste it into Codex, wait for the findings, bring them back to Claude, ask to apply, send the updated plan to Codex for another round, wait for the next batch of findings, bring those back. And again. Between rounds you wait, sometimes lose track of which terminal has the latest verdict and is waiting on you.
-
-plan-tango runs that loop on its own. Claude and Codex work as a pair; the plugin passes context between them and applies fixes to the plan. Default budget is up to 6 iterations, hard cap 12. The plugin will stop sooner if there's nothing important left to flag. You stay in plan mode and can step away to do something else; when a question comes up that needs your call, the plugin pauses and asks. For time-pressed runs (or just when you have Codex quota to spare), `--fast` flips on Codex's priority service tier (~1.5× faster).
+Interactive hosts ask which reviewer to use when `--reviewer` is omitted. Resume keeps the reviewer recorded in the saved state.
 
 ## Install
 
-Prerequisites: Claude Code 2.x, Node.js 18+.
+Requirements: Node.js 18+ with `npx`, and installed/authenticated reviewer CLIs (`codex`, `kimi`). No local repository checkout is needed.
 
-**1. Install Codex CLI** — in your terminal (macOS/Linux) or PowerShell (Windows), outside Claude Code. One-time setup: plan-tango calls into this Codex install at runtime.
+Install a release directly from GitHub:
 
 ```bash
-npm install -g @openai/codex
-codex login
+npx --yes github:vvadik/plan-tango#v0.8.0
 ```
 
-**2. Install the plugin** — inside a Claude Code session. The two slash commands below go directly in the chat with the agent, **one per message** (Claude Code treats each chat message as a single command — pasting both at once jams the second one into the URL of the first):
+To install a newer release, replace the tag and add `--force`:
 
-```
-/plugin marketplace add egsok/plan-tango
+```bash
+npx --yes github:vvadik/plan-tango#v0.8.0 --force
 ```
 
-Wait for the marketplace to be added, then:
+The installer creates self-contained skills under `~/.agents/skills/plan-tango` and `~/.agents/skills/plan-tango-settings`. Updates replace only these skill directories; `~/.plan-tango` settings and plan state remain untouched. Restart Kimi/Codex after upgrading so they discover the new skill files.
 
-```
+For a source checkout, `node scripts/install.mjs [--force] [--check]` remains available.
+
+Claude Code retains marketplace installation:
+
+```text
+/plugin marketplace add vvadik/plan-tango
 /plugin install plan-tango@plan-tango
+/reload-plugins
 ```
-
-Or just ask the agent: "install plan-tango from github.com/egsok/plan-tango". Claude will figure out the commands and walk you through.
-
-**3. Reload plugins** — in the **terminal** Claude Code, run `/reload-plugins` to pick up the new skill, scripts, and agent without leaving the session. In the **VS Code extension** that slash command isn't available — use **Developer: Reload Window** from the Command Palette (or restart Claude Code) instead.
 
 ## Usage
 
+```text
+/skill:plan-tango <plan-path> --reviewer codex       # Kimi → Codex
+$plan-tango <plan-path> --reviewer kimi              # Codex → Kimi
+/plan-tango:tango <slug-or-path> --reviewer codex    # Claude → Codex
 ```
-/plan-tango:tango                          # use the active plan from plan mode
-/plan-tango:tango <slug-or-path>           # or pass a specific plan file
-/plan-tango:tango --fast                   # priority service tier (~1.5× faster)
-/plan-tango:tango --max-iter 10 --effort medium --lenient --quiet --fresh-each
+
+Without a path, plan-tango uses the current host's active plan, then the newest plan in that host's configured plan directories. If Codex holds the proposed plan only in context, its adapter first materializes the exact Markdown into `~/.plan-tango/plans/<slug>.md`; if that write is restricted, provide an explicit path or approve the write.
+
+For Codex → Kimi inside Codex sandbox, the host must grant Kimi's session storage (`~/.kimi-code` by default) as a writable additional directory and allow network access. This is CLI infrastructure access only; Kimi's reviewer agent still has no write or shell tools.
+
+Common options:
+
+- `--reviewer codex|kimi` — skip interactive selection;
+- `--max-iter 1..12` — iteration budget (default 6);
+- `--continue-thread` / `--fresh-each` — reuse the reviewer session or run independent audits;
+- `--lenient` — stop when no critical/major findings remain;
+- `--quiet`, `--verbose-report` — output level;
+- `--resume`, `--takeover` — resume state / take over a stale or corrupt lock after inspection;
+- `--model <alias>` — model for the selected reviewer;
+- Codex-only: `--effort`, `--service-tier`, `--fast`, `--codex-profile`;
+- Claude-only: `--final-check` — opt-in Opus sanity-check after convergence.
+
+## Configuration
+
+`PLAN_TANGO_HOME` overrides the settings root; default is `~/.plan-tango`:
+
+```text
+config.json                 # shared loop settings
+hosts/kimi.json             # default_reviewer, plan_dirs, host defaults, reviewer overrides
+hosts/codex.json
+hosts/claude.json
+reviewers/codex.json        # model, effort, profile, thread mode
+reviewers/kimi.json         # model, thread mode
 ```
 
-Persistent defaults live in `~/.claude/plan-tango/config.json`. For an interactive wizard instead of hand-editing JSON: `/plan-tango:settings`.
+Precedence: **CLI > host reviewer override > host > reviewer > shared > built-in default**.
 
-Full reference (flag list, status codes, architecture notes) — [plugins/plan-tango/README.md](plugins/plan-tango/README.md) (English) · [plugins/plan-tango/README.ru.md](plugins/plan-tango/README.ru.md) (Russian).
+Example `hosts/codex.json`:
 
-## What the plugin handles beyond the loop itself
+```json
+{
+  "default_reviewer": "kimi",
+  "max_iter": 8,
+  "reviewers": {
+    "kimi": { "thread_mode": "continue" },
+    "codex": { "effort": "medium" }
+  }
+}
+```
 
-- **Thread mode (continue / fresh).** By default all iterations share one Codex thread (`continue`): cheaper thanks to prompt-cache hits on repeated plan content, faster, and only one thread per run in the Codex panel. At iter ≥ 2 a reset block is injected into the prompt — a short "forget your previous verdicts on this plan and evaluate fresh" instruction — to keep Codex from anchoring on its earlier output. If you want a fully independent audit each round, pass `--fresh-each` or set `thread_mode: fresh` in config.
-- **Severity-aware stop.** If a round leaves only cosmetic findings (formatting, wording nitpicks), the plugin doesn't trigger another corrective round — auto-applying cosmetic fixes usually makes them worse. Those findings render as an advisory list in the final report; apply manually if you want. Turn off via `severity_aware: false` in config.
-- **Snapshots and hash integrity.** Every apply phase writes `.iter{N}.bak` next to the plan. Before each iteration the plan's sha256 is compared against `last_known`; if it changed outside the loop (an IDE save, another tool), the skill stops with a clear error rather than clobbering those edits.
-- **Resume.** State is persisted after every apply phase; an interrupted run (Ctrl+C, Claude Code crash, machine reboot) picks up from the same iteration via `--resume`.
+Use `/skill:plan-tango-settings` in Kimi or `$plan-tango-settings` in Codex. Writes are atomic, backed up, and independently validated. Claude's legacy `~/.claude/plan-tango/config.json` remains a fallback when no new shared config exists.
 
-Plus the smaller stuff: per-plan lock file (two parallel runs on the same plan can't clobber each other; lock becomes stale after 30 min), a plan-only edit guarantee (the plugin **only ever** edits the plan file, never repo code — by construction, so there's nothing to detect or block), and an optional Opus final sanity-check via `--final-check` for plans that touch runtime contracts (subagents / permissions / hooks / MCP).
+## Core logic
 
-## Update
+The reusable `plugins/plan-tango/core/` preserves:
 
-Easiest path: run **`/plan-tango:update`**. The skill version-checks against GitHub, asks you to confirm, runs `git fetch + git reset --hard v<latest>` in the marketplace clone, and prints a reload reminder. Pass `--check` to print the status without updating, or `--force` to discard any local modifications in the marketplace clone.
+- a shared `ALLOW/BLOCK` verdict contract and severity-ranked findings;
+- continue/fresh sessions and a reset prompt to reduce anchor bias;
+- pre-edit snapshots and SHA-256 integrity checks;
+- per-plan lease locks, resume, and atomic idempotent commits;
+- stable finding hashes for stuck/oscillation detection;
+- severity-aware convergence so minor/nit findings do not trigger endless polishing;
+- regression detection and a hard cap of 12 iterations.
 
-Manual path (always works): open `/plugin` in Claude Code, go to **Marketplaces → plan-tango**, and pick **Update**. Claude Code pulls the marketplace and reinstalls if a newer `version` is published. Auto-update is opt-in via the same menu: **Enable auto-update**. Third-party marketplaces have auto-update off by default — that's Claude Code policy, not a plan-tango choice.
+State, ledger, lock, snapshots, and workspace live beside the selected Markdown plan, regardless of the CLI.
 
-Independent of both, plan-tango watches the GitHub release channel: at session start (a `SessionStart` hook) and at the end of each run, it checks for a newer tag — at most once per 7 days, silently on network errors — and prints a one-line notice if one is out. Opt out via `update_check: false` in `~/.claude/plan-tango/config.json`. (The opt-out silences the notices but does NOT block `/plan-tango:update` — running the skill explicitly is always honored.)
+## Safety
 
-## Feedback
+- Codex always runs with `--sandbox read-only`; config cannot override sandbox or approval policy.
+- Kimi uses a dedicated agent profile exposing only `Read`, `Grep`, and `Glob`; Bash, Edit, Write, and delegation are unavailable.
+- Only the current host applies fixes, and only to the plan file. A source path mentioned by a finding never becomes an edit target.
+- Every terminal path releases an owned lock; a session mismatch never deletes another run's lock.
 
-Issues and PRs: [github.com/egsok/plan-tango/issues](https://github.com/egsok/plan-tango/issues).
+## Development and diagnostics
 
-Telegram channel where I post about AI tooling and Claude Code workflows: [@neiroset_ne_vinovata](https://t.me/neiroset_ne_vinovata).
+```bash
+node plugins/plan-tango/core/scripts/doctor.mjs --json
+node plugins/plan-tango/core/scripts/run-review.mjs --probe-all
+```
 
-## Author
+`doctor` does not call models. It checks CLI probes, config precedence, parsers, stop conditions, arbitrary paths, lock/workspace/snapshot behavior, and idempotent commits using temporary files.
 
-Built by [Egor Sokolov](https://egorsokolov.ru/) — 10 years in product (Sberbank, Rolf, Claustrophobia). Writing and experimenting with AI — mostly Claude Code, Codex, and squeezing more out of dev workflows. Deep-dive on plan-tango (the why and what I learned): [egorsokolov.ru/ai/plan-tango/](https://egorsokolov.ru/ai/plan-tango/).
+Structure: `plugins/plan-tango/core/reviewers/` contains execution adapters, `plugins/plan-tango/core/hosts/` contains host UX/editing rules, `plugins/plan-tango/core/references/workflow.md` owns the shared loop, `skills/` contains Kimi/Codex entrypoints, and `plugins/plan-tango/` is the Claude adapter. Add a reviewer by registering one module without changing convergence or resume logic.
 
-## Other projects
-
-- [press-1](https://github.com/egsok/press-1) — answer Claude Code's permission prompts with a single keypress, from any window.
-- [klava-nevinovata](https://github.com/egsok/klava-nevinovata) — offline speech-to-text tuned for Russian IT, a personal fork of Handy.
-- [napotom](https://github.com/egsok/napotom) — a desktop video downloader with a queue, a friendly GUI over yt-dlp.
-
-## License
-
-MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Egor Sokolov.
+History: [CHANGELOG.md](CHANGELOG.md).

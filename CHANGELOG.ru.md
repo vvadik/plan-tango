@@ -2,6 +2,19 @@
 
 Русский перевод заметных изменений plan-tango. Полная история и более ранние версии — в [CHANGELOG.md](CHANGELOG.md). Проект следует [семантическому версионированию](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] — 2026-11-11
+
+### Добавлено
+- Универсальные host-адаптеры для Kimi Code, Codex и Claude Code, интерактивный выбор reviewer и отдельные настройки каждого host.
+- Реестр Codex/Kimi reviewers с нормализованными verdict, read-only Kimi agent profile, fresh/continue sessions, retry и структурированными ошибками.
+- Слоистые shared/host/reviewer настройки, атомарная запись конфигов, self-contained Open Agent Skill installer и model-free проверки doctor.
+- Установка и обновление Kimi/Codex skills на конкретный release напрямую из GitHub-репозитория `vvadik/plan-tango` через `npx`, без локального checkout.
+
+### Изменено
+- Общий workflow, state, ledger, lock, snapshots и workspace не зависят от reviewer и вычисляются от пути плана, а не от `~/.claude`.
+- Scripts Claude plugin стали compatibility entrypoints в `plugins/plan-tango/core/`; `/plan-tango:tango`, legacy config и optional Opus final-check сохранены.
+- Resume фиксирует исходного reviewer и принимает legacy Codex thread id. Конфиг не может ослабить sandbox или tool restrictions reviewer.
+
 ## [0.7.0] — 2026-07-11
 
 ### Ломающие изменения

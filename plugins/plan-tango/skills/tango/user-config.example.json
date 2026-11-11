@@ -18,7 +18,7 @@
   "_comment_effort": "Reasoning effort: none | minimal | low | medium | high | xhigh. Lower = faster + cheaper. Default high.",
   "_comment_max_iter": "Default iteration cap (1..12). Hard cap is 12 — config can not exceed it. Continue-prompt may raise it up to 12 mid-run.",
   "_comment_thread_mode": "continue (default) — first iteration opens a Codex thread, later iterations resume it (cheaper, faster, cleaner Codex panel; uses an explicit reset-prompt at iter >= 2 to limit anchor bias). fresh — each iteration is an independent thread (use --fresh-each to override per-run).",
-  "_comment_final_check": "never | always. never (default): skip the Opus final-check after Codex convergence. always: run the Opus sanity-check on every converged-* status. Deprecated values auto and force are accepted but auto-migrated to never and always respectively with a one-line warning.",
+  "_comment_final_check": "never | always. never (default): skip the Opus final-check after Codex convergence. always: run the Opus sanity-check on every converged-* status. Deprecated values auto and force are rejected; use never or always.",
   "_comment_lenient": "true = stop on no critical/major instead of strict ALLOW.",
   "_comment_service_tier": "null | fast | flex. fast = OpenAI priority processing tier (~1.5x speed, +$). Requires features.fast_mode=true in ~/.codex/config.toml (default in current Codex CLI).",
   "_comment_codex_profile": "Name of a [profiles.<name>] section in ~/.codex/config.toml. Loaded BEFORE per-call -c overrides; canonical config (effort, service_tier, model) still wins on conflict.",

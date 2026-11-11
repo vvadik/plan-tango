@@ -1,101 +1,131 @@
-<p align="center">
-  <img src="docs/hero.webp" alt="plan-tango — Claude и Codex танцуют над одним планом" width="640">
-</p>
+# plan-tango
 
-<h1 align="center">plan-tango</h1>
+[English](README.md) · версия 0.8.0 · MIT
 
-<p align="center">
-  <em>плагин для Claude Code: отправляет план на ревью в Codex и итерирует, пока все не будут довольны.<br>
-  Запускаешь одной командой, возвращаешься к отполированному плану.</em>
-</p>
+plan-tango гоняет implementation plan через внешнее AI-ревью: reviewer находит дефекты → текущий CLI правит **только план** → reviewer проверяет заново. Цикл заканчивается на чистом `ALLOW`, polish-only замечаниях или одном из детерминированных стоп-критериев.
 
-<p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/version-0.7.0-green" alt="Version 0.7.0">
-  <a href="README.md"><img src="https://img.shields.io/badge/lang-en-red" alt="Read in English"></a>
-</p>
+## Поддерживаемые комбинации
 
----
+| Текущий CLI (host/fixer) | Reviewer | Вызов |
+|---|---|---|
+| Kimi Code | Codex (default) или Kimi | `/skill:plan-tango` |
+| Codex | Kimi (default) или Codex | `$plan-tango` |
+| Claude Code | Codex (default) или Kimi | `/plan-tango:tango` |
 
-**plan-tango** — плагин для Claude Code: запускает ревью-цикл между Claude и Codex (gpt-5) одной командой.
-
-Несколько раз ловил себя на том, что отправляю план от Claude в Codex руками. Замечания от GPT обычно полезные, и в одну итерацию это закрывается редко. Написал план, скопировал в Codex, дождался замечаний, перенёс обратно в Claude, попросил применить, отправил обновлённый план в Codex на следующий раунд, дождался новых замечаний, перенёс назад. И ещё раз. Между раундами ждёшь, периодически теряешь, в каком из терминалов сейчас актуальный вердикт и требуется действие.
-
-plan-tango прогоняет этот цикл сам. Claude и Codex работают как пара, плагин передаёт контекст между ними и применяет правки в плане. По умолчанию — до 6 итераций, жёсткий потолок 12. Плагин остановится раньше, если не будет важных замечаний. Ты остаёшься в plan mode и можешь уйти заниматься другими делами; когда возникнет вопрос, требующий тебя, плагин остановится и спросит. Для срочных прогонов (или просто если есть свободные лимиты в Codex) — `--fast` (приоритетный режим Codex, примерно в 1.5 раза быстрее).
+Если `--reviewer` не передан, интерактивный host спрашивает, кому отдать ревью. Для `--resume` reviewer остаётся тем же, что в сохранённом state.
 
 ## Установка
 
-Понадобится: Claude Code 2.x, Node.js 18+.
+Нужны Node.js 18+ с `npx` и установленные/авторизованные reviewer CLI (`codex`, `kimi`). Локальный clone репозитория не нужен.
 
-**1. Поставь Codex CLI** — в терминале (macOS/Linux) или PowerShell (Windows), вне Claude Code. Это разовая штука: plan-tango внутри дёргает именно эту установку.
+Установка release напрямую из GitHub:
 
 ```bash
-npm install -g @openai/codex
-codex login
+npx --yes github:vvadik/plan-tango#v0.8.0
 ```
 
-**2. Поставь сам плагин** — это уже внутри Claude Code-сессии. Две slash-команды ниже набираешь прямо в чате с агентом, **по одной за сообщение** (Claude Code считает одно сообщение в чате одной командой — если вставить оба сразу, вторая уедет аргументом в URL первой):
+Для установки нового release замени тег и добавь `--force`:
 
-```
-/plugin marketplace add egsok/plan-tango
+```bash
+npx --yes github:vvadik/plan-tango#v0.8.0 --force
 ```
 
-Дождись, пока маркетплейс добавится, и отправь второе сообщение:
+Installer создаёт self-contained skills в `~/.agents/skills/plan-tango` и `~/.agents/skills/plan-tango-settings`. Обновление заменяет только эти skill directories; настройки `~/.plan-tango` и plan state не затрагиваются. После обновления перезапусти Kimi/Codex, чтобы CLI подхватили новые файлы skills.
 
-```
+Из source checkout по-прежнему доступен `node scripts/install.mjs [--force] [--check]`.
+
+Для Claude Code marketplace-структура сохранена:
+
+```text
+/plugin marketplace add vvadik/plan-tango
 /plugin install plan-tango@plan-tango
+/reload-plugins
 ```
-
-Альтернатива — попросить агента: «установи мне plan-tango из github.com/egsok/plan-tango». Claude разберётся, что делать, и поможет.
-
-**3. Перезагрузи плагины** — в **терминальном** Claude Code: `/reload-plugins` прямо в чате, чтобы скилл, скрипты и агент подхватились без выхода из сессии. В **VS Code расширении** этой команды нет — используй **Developer: Reload Window** из Command Palette (или перезапусти Claude Code).
 
 ## Использование
 
+```text
+/skill:plan-tango <plan-path> --reviewer codex       # Kimi → Codex
+$plan-tango <plan-path> --reviewer kimi              # Codex → Kimi
+/plan-tango:tango <slug-or-path> --reviewer codex    # Claude → Codex
 ```
-/plan-tango:tango                          # активный план из plan mode
-/plan-tango:tango <slug-or-path>           # или явный путь к файлу
-/plan-tango:tango --fast                   # приоритетный режим Codex (~1.5× быстрее)
-/plan-tango:tango --max-iter 10 --effort medium --lenient --quiet --fresh-each
+
+Без пути используется активный plan текущего host, затем newest plan только в его настроенных plan dirs. Если Codex держит proposed plan только в контексте, host adapter сначала сохраняет точный Markdown в `~/.plan-tango/plans/<slug>.md`; при запрете записи нужен explicit path или разрешение.
+
+Для Codex → Kimi внутри Codex sandbox host должен разрешить запись session storage Kimi (`~/.kimi-code` по умолчанию) как additional directory и включить сеть. Это инфраструктурный доступ CLI; у reviewer agent по-прежнему нет write/shell tools.
+
+Основные опции:
+
+- `--reviewer codex|kimi` — пропустить интерактивный выбор;
+- `--max-iter 1..12` — лимит итераций (default 6);
+- `--continue-thread` / `--fresh-each` — переиспользовать reviewer session или начинать независимый audit;
+- `--lenient` — остановиться при отсутствии critical/major;
+- `--quiet`, `--verbose-report` — уровень вывода;
+- `--resume`, `--takeover` — продолжить state / перехватить stale или corrupt lock после проверки;
+- `--model <alias>` — модель выбранного reviewer;
+- Codex-only: `--effort`, `--service-tier`, `--fast`, `--codex-profile`;
+- Claude-only: `--final-check` — opt-in Opus sanity-check после сходимости.
+
+## Настройки
+
+`PLAN_TANGO_HOME` меняет корень настроек; default `~/.plan-tango`:
+
+```text
+config.json                 # общие настройки цикла
+hosts/kimi.json             # default_reviewer, plan_dirs, host defaults, reviewer overrides
+hosts/codex.json
+hosts/claude.json
+reviewers/codex.json        # model, effort, profile, thread mode
+reviewers/kimi.json         # model, thread mode
 ```
 
-Постоянные настройки лежат в `~/.claude/plan-tango/config.json`. Если не хочется редактировать JSON руками — интерактивная настройка: `/plan-tango:settings`.
+Precedence: **CLI > host reviewer override > host > reviewer > shared > built-in default**.
 
-Полная документация по флагам, статусам и архитектуре — [plugins/plan-tango/README.md](plugins/plan-tango/README.md) (English) · [plugins/plan-tango/README.ru.md](plugins/plan-tango/README.ru.md) (Russian).
+Пример `hosts/codex.json`:
 
-## Что плагин делает помимо самого цикла
+```json
+{
+  "default_reviewer": "kimi",
+  "max_iter": 8,
+  "reviewers": {
+    "kimi": { "thread_mode": "continue" },
+    "codex": { "effort": "medium" }
+  }
+}
+```
 
-- **Режим тредов (continue / fresh).** По умолчанию все итерации идут в одном треде Codex (`continue`): дешевле за счёт попаданий в кеш промпта на повторяющихся блоках плана, быстрее, и в панели Codex один тред на весь прогон. Начиная со второй итерации в промпт подсыпается блок сброса — короткая инструкция «забудь свои прошлые выводы по этому плану и оценивай заново», чтобы Codex не упирался в собственный прошлый вердикт (якорный эффект). Если хочется полностью независимого разбора в каждом раунде — `--fresh-each` или `thread_mode: fresh` в настройках.
-- **Умная остановка по тяжести замечаний.** Если в раунде остались только косметические замечания (форматирование, придирки к формулировкам), плагин не запускает новый раунд правок: косметика, прогнанная автоматическими правками, обычно становится только хуже. Такие замечания попадают в список рекомендаций в финальном отчёте — применяешь вручную что захочешь. Отключить — `severity_aware: false` в настройках.
-- **Снимки и контроль целостности.** Перед каждым применением правок рядом с планом пишется резервная копия `.iter{N}.bak`. Перед каждой итерацией sha256 плана сверяется с `last_known`; если план поменялся снаружи цикла (сохранение в IDE, другой инструмент), плагин останавливается с понятной ошибкой и не затирает чужие правки.
-- **Возобновление.** Состояние пишется после каждого применения правок; прерванный прогон (Ctrl+C, падение Claude Code, перезагрузка машины) продолжается с того же места через `--resume`.
+Настройки через `/skill:plan-tango-settings` в Kimi или `$plan-tango-settings` в Codex. Запись атомарная, с backup и повторной валидацией. Для Claude старый `~/.claude/plan-tango/config.json` работает как fallback, пока нет нового shared config.
 
-Плюс по мелочи: файл блокировки на план (два параллельных запуска не перетирают друг друга; через 30 минут блокировка считается просроченной), гарантия правок только в плане (плагин **только** правит plan-файл, никогда код репозитория — by construction, так что детектить и блокировать нечего), необязательная финальная проверка через Opus по флагу `--final-check` — пригождается для планов с subagents / permissions / hooks / MCP.
+## Core logic
 
-## Обновление
+Сохранены и вынесены в `plugins/plan-tango/core/`:
 
-Самый простой путь — запусти **`/plan-tango:update`**. Скилл сверится с GitHub, попросит подтверждение, сделает `git fetch + git reset --hard v<latest>` в маркетплейс-клоне и напечатает напоминание о reload. Флаг `--check` — посмотреть статус без обновления; `--force` — снести локальные модификации в маркетплейс-клоне (если ты что-то там правил руками).
+- одинаковый verdict contract `ALLOW/BLOCK` и severity-ranked findings;
+- continue/fresh sessions и reset-prompt против anchor bias;
+- snapshots перед правками и SHA-256 integrity check;
+- lease-lock на конкретный plan, resume и атомарный idempotent commit;
+- stable finding hashes для stuck/oscillation detection;
+- severity-aware stop: minor/nit не заставляют бесконечно полировать план;
+- regression detection и hard cap 12.
 
-Альтернативный путь (всегда работает): в Claude Code открой `/plugin → Marketplaces → plan-tango → Update`. Claude Code подтянет маркетплейс и переустановит плагин, если опубликована новая `version`. Автообновление включается там же: **Enable auto-update**. У сторонних маркетплейсов оно по умолчанию выключено — это политика Claude Code, не plan-tango.
+State, ledger, lock, snapshots и workspace создаются рядом с выбранным `.md` планом, независимо от CLI.
 
-Независимо от обоих путей plan-tango сам следит за GitHub release-каналом: на старте сессии (через `SessionStart` хук) и в конце каждого прогона он проверяет новый тег — не чаще раза в 7 дней, тихо падает на сетевых проблемах — и допечатывает одну строку, если появился новый. Отключить — `update_check: false` в `~/.claude/plan-tango/config.json`. (Опт-аут глушит автоматические уведомления, но НЕ блокирует `/plan-tango:update` — явный запуск скилла всегда сработает.)
+## Безопасность
 
-## Обратная связь
+- Codex reviewer всегда запускается с `--sandbox read-only`; config не может изменить sandbox/approval policy.
+- Kimi reviewer запускается с отдельным agent profile, где доступны только `Read`, `Grep`, `Glob`; Bash, Edit, Write и delegation отсутствуют.
+- Только текущий host применяет правки и только к plan file. Упоминание source file в finding не даёт разрешения его редактировать.
+- Lock release выполняется на terminal paths; чужой lock не удаляется при session mismatch.
 
-Баги и предложения — [github.com/egsok/plan-tango/issues](https://github.com/egsok/plan-tango/issues).
+## Разработка и диагностика
 
-Telegram-канал, где пишу про AI-инструменты и Claude Code workflows: [@neiroset_ne_vinovata](https://t.me/neiroset_ne_vinovata).
+```bash
+node plugins/plan-tango/core/scripts/doctor.mjs --json
+node plugins/plan-tango/core/scripts/run-review.mjs --probe-all
+```
 
-## Автор
+`doctor` не вызывает модели: он проверяет CLI probes, config precedence, parsers, stop conditions, arbitrary paths, lock/workspace/snapshot и idempotent commit на временных файлах.
 
-Сделал [Егор Соколов](https://egorsokolov.ru/) — 10 лет в продукте (Сбер, Рольф, Клаустрофобия). Пишу и экспериментирую с AI — в основном Claude Code, Codex и как выжать максимум из dev-воркфлоу. Разбор plan-tango (зачем и что вынес из работы над ним) — [egorsokolov.ru/ai/plan-tango/](https://egorsokolov.ru/ai/plan-tango/).
+Структура: `plugins/plan-tango/core/reviewers/` — адаптеры запуска, `plugins/plan-tango/core/hosts/` — host UX/редактирование, `plugins/plan-tango/core/references/workflow.md` — общий цикл, `skills/` — Kimi/Codex entrypoints, `plugins/plan-tango/` — Claude adapter. Новый reviewer добавляется модулем в реестре без изменения stop/resume логики.
 
-## Другие проекты
-
-- [press-1](https://github.com/egsok/press-1) — отвечать на permission-промпты Claude Code одной клавишей из любого окна.
-- [klava-nevinovata](https://github.com/egsok/klava-nevinovata) — офлайн speech-to-text под русский IT, личный форк Handy.
-- [napotom](https://github.com/egsok/napotom) — десктопный загрузчик видео с очередью, дружелюбная обёртка над yt-dlp.
-
-## Лицензия
-
-MIT — см. [LICENSE](LICENSE). Copyright (c) 2026 Egor Sokolov.
+История: [CHANGELOG.ru.md](CHANGELOG.ru.md).
