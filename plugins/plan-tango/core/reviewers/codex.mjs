@@ -103,49 +103,18 @@ export async function run(params, { verbose = false } = {}) {
   }
   const entry = resolveCodexEntry();
   const resumeId = params.thread_mode === "continue" && params.resume_thread_id ? params.resume_thread_id : null;
-  let args = buildArgs(params, resumeId);
-  let result = await runProcess(entry.command, [...entry.prefixArgs, ...args], { cwd: params.repo_root, input: prompt });
-  let fallback = false;
-  if (resumeId && result.exit_code !== 0 && lostSession(result.stderr)) {
-    fallback = true;
-    args = buildArgs(params, null);
-    clearOutput(params.output_last_message_file);
-    result = await runProcess(entry.command, [...entry.prefixArgs, ...args], { cwd: params.repo_root, input: prompt });
-  }
+  const args = buildArgs(params, resumeId);
+  const result = await runProcess(entry.command, [...entry.prefixArgs, ...args], { cwd: params.repo_root, input: prompt });
+  const fallback = false;
+  const attempts = 1;
   if (result.spawn_error || result.exit_code !== 0) {
-    return errorResult("codex_nonzero_exit", {
-      exit_code: result.exit_code,
-      stderr_tail: tail(cleanStderr(result.stderr)),
-      raw_stdout: head(result.stdout),
-      reviewer_seconds: result.seconds,
-      codex_seconds: result.seconds,
-      fallback_to_fresh: fallback,
-      spawn_error: result.spawn_error,
+    return errorResult(resumeId && lostSession(result.stderr) ? "reviewer_session_lost" : "codex_nonzero_exit", {
+      exit_code: result.exit_code, stderr_tail: tail(cleanStderr(result.stderr)), reviewer_seconds: result.seconds,
     });
   }
-
-  let attempts = 1;
-  let parsedJsonl = await parseJsonl(result.stdout);
-  let lastMessage = readLastMessage(params.output_last_message_file, parsedJsonl.agent_text);
-  if (!lastMessage.trim()) {
-    attempts = 2;
-    clearOutput(params.output_last_message_file);
-    result = await runProcess(entry.command, [...entry.prefixArgs, ...args], { cwd: params.repo_root, input: prompt });
-    if (result.spawn_error || result.exit_code !== 0) {
-      return errorResult("codex_nonzero_exit", {
-        exit_code: result.exit_code,
-        stderr_tail: tail(cleanStderr(result.stderr)),
-        raw_stdout: head(result.stdout),
-        reviewer_seconds: result.seconds,
-        codex_seconds: result.seconds,
-        fallback_to_fresh: fallback,
-        attempts,
-        retried_empty: true,
-      });
-    }
-    parsedJsonl = await parseJsonl(result.stdout);
-    lastMessage = readLastMessage(params.output_last_message_file, parsedJsonl.agent_text);
-  }
+  const parsedJsonl = await parseJsonl(result.stdout);
+  if (resumeId && parsedJsonl.session_id !== resumeId) return errorResult("reviewer_session_mismatch");
+  const lastMessage = readLastMessage(params.output_last_message_file, parsedJsonl.agent_text);
   if (!lastMessage.trim()) {
     return errorResult("codex_empty_output", {
       stderr_tail: tail(cleanStderr(result.stderr)),
@@ -154,7 +123,6 @@ export async function run(params, { verbose = false } = {}) {
       session_id: parsedJsonl.session_id || null,
       fallback_to_fresh: fallback,
       attempts,
-      retried_empty: true,
       raw_output_excerpt: head(result.stdout, 1024),
     });
   }

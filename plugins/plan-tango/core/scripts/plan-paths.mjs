@@ -164,21 +164,19 @@ function gitTopLevel(cwd) {
 function resolveRepoCmd(opts) {
   const cwd = opts.cwd && typeof opts.cwd === "string" ? path.resolve(opts.cwd) : process.cwd();
   const planPath = opts.plan && typeof opts.plan === "string" ? opts.plan : null;
-  const candidates = [];
-  if (planPath && existsSync(planPath)) {
-    const fromPlan = detectRepoFromPlanText(planPath);
-    if (fromPlan) candidates.push({ source: "plan_text", path: fromPlan });
-  }
-  candidates.push({ source: "cwd", path: cwd });
-  for (const candidate of candidates) {
-    if (!existsSync(candidate.path)) continue;
-    const top = gitTopLevel(candidate.path);
-    if (top) {
-      emit({ ok: true, repo_root: top, source: `${candidate.source}+git`, candidate: candidate.path });
-      return;
+  const hint = planPath && existsSync(planPath) ? detectRepoFromPlanText(planPath) : null;
+  if (!existsSync(cwd) || !statSync(cwd).isDirectory()) fail("repo_unavailable", { cwd });
+  const canonical = realpathSync(cwd);
+  const top = gitTopLevel(canonical);
+  if (!top) {
+    for (let dir = canonical; ; dir = path.dirname(dir)) {
+      if (existsSync(path.join(dir, ".git"))) fail("repo_unavailable", { cwd: canonical });
+      if (dir === path.dirname(dir)) break;
     }
   }
-  emit({ ok: true, repo_root: cwd, source: "cwd_no_git" });
+  emit({ ok: true, repo_root: top ? realpathSync(top) : canonical,
+    source: top ? "cwd+git" : "cwd_no_git", ...(hint ? { plan_repo_hint: hint } : {}) });
+
 }
 
 function hashCmd(target) {

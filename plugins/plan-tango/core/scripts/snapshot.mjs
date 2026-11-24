@@ -5,6 +5,8 @@
 //   node snapshot.mjs --plan <abs-path> --iter <N>
 // Outputs JSON: {ok: true, snapshot: "<path>", short_hash: "..."} or {ok: false, ...}.
 
+import path from "node:path";
+import { ensureRunDirectory } from "./runtime-paths.mjs";
 import { copyFileSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 
@@ -67,7 +69,7 @@ function main() {
     process.exit(1);
   }
   const ts = timestamp();
-  const snapshot = `${plan}.iter${iter}-${ts}-${hash}.bak`;
+  const snapshot = path.join(ensureRunDirectory(plan), `iter${iter}-${ts}-${hash}.bak`);
   try {
     copyFileSync(plan, snapshot);
     emit({ ok: true, snapshot, short_hash: hash, timestamp: ts });

@@ -22,7 +22,6 @@
 //                                                // oldest first, NOT including this iter.
 //     "prev_severity_counts": { "critical": 0, "major": 1, ... },
 //                                                // prior iter's counts; enables regression.
-//     "fresh_thread_fallback": false             // this iter used a fresh Codex thread
 //   }
 //
 // Semantics (priority order, mirrors SKILL.md step 21 MINUS all off-plan
@@ -38,7 +37,6 @@
 //       the previous iter (a finding that came back)          -> break oscillating
 //   f)  stuck: previous iter's hash set == this iter's set     -> break stuck
 //   g)  regression: this iter's critical count > prior iter's  -> break regressed
-//         EXCEPT when fresh_thread_fallback is true: a fresh reviewer being
 //         more thorough is NOT a regression -> continue with a human_note.
 //   h)  current_iter >= max_iter                               -> break max-iter-reached
 //   else                                                       -> continue
@@ -123,7 +121,6 @@ function main() {
   const findings = Array.isArray(input.findings) ? input.findings : [];
   const classified = Array.isArray(input.classified) ? input.classified : [];
   const history = Array.isArray(input.history) ? input.history : [];
-  const freshFallback = input.fresh_thread_fallback === true;
 
   // Severity counts prefer the verdict findings; fall back to classified.
   const counts = countSeverities(findings.length ? findings : classified);
@@ -177,31 +174,20 @@ function main() {
   }
 
   // g) regression — critical count went up vs the prior iteration.
-  let regressionNote = null;
   const prevCounts = input.prev_severity_counts;
   if (prevCounts && typeof prevCounts.critical === "number" && counts.critical > prevCounts.critical) {
-    if (freshFallback) {
-      regressionNote =
-        "Severity increase not treated as regression: this iteration ran on a fresh Codex thread " +
-        "(lost-session fallback), so the reviewer is simply more thorough, not regressing.";
-      // fall through to remaining checks (do not break)
-    } else {
-      return decision("break", "regressed", "critical_count_increased",
-        "Critical findings increased vs the previous iteration — consider rolling back to the prior snapshot.");
-    }
+    return decision("break", "regressed", "critical_count_increased",
+      "Critical findings increased vs the previous iteration — consider reviewing the prior snapshot.");
   }
 
   // h) max-iter cap
   if (Number.isFinite(maxIter) && curIter >= maxIter) {
     return decision("break", "max-iter-reached", "reached_max_iter",
-      regressionNote ||
       "Reached the max-iter cap; the orchestrator may offer an interactive continue (+N).");
   }
 
   // default: keep looping
-  return decision("continue", "continue",
-    regressionNote ? "regression_suppressed_fresh_thread" : "no_stop_condition",
-    regressionNote);
+  return decision("continue", "continue", "no_stop_condition");
 }
 
 main();

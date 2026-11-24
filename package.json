@@ -1,7 +1,7 @@
 {
   "name": "plan-tango",
-  "version": "0.8.0",
-  "description": "Universal plan-review loop with Kimi and Codex adapters",
+  "version": "0.9.0-alpha.1",
+  "description": "Plan review between Codex, OpenCode and Antigravity CLI",
   "type": "module",
   "bin": {
     "plan-tango": "scripts/install.mjs"
@@ -14,5 +14,8 @@
   "engines": {
     "node": ">=18"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
 }

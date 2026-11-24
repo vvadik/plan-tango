@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 import { readFileSync, existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { isCli, reviewerDefaults, validateReviewerSettings } from "../registry.mjs";
 import path from "node:path";
 import { configHome, defaultPlanDirs } from "./runtime-paths.mjs";
 
 const COMMON_DEFAULTS = Object.freeze({
   max_iter: 6,
-  thread_mode: "continue",
   final_check: "never",
   lenient: false,
   quiet: false,
@@ -14,18 +13,9 @@ const COMMON_DEFAULTS = Object.freeze({
   verbose_report: false,
   update_check: true,
 });
-const REVIEWER_DEFAULTS = Object.freeze({
-  model: null,
-  effort: "high",
-  service_tier: null,
-  codex_profile: null,
-  extra_codex_config: [],
-});
-const DEFAULTS = Object.freeze({ ...COMMON_DEFAULTS, ...REVIEWER_DEFAULTS });
-const COMMON_KEYS = Object.freeze(Object.keys(COMMON_DEFAULTS));
-const REVIEWER_KEYS = Object.freeze(Object.keys(REVIEWER_DEFAULTS));
-const ALL_KEYS = Object.freeze(Object.keys(DEFAULTS));
-const HOST_DEFAULT_REVIEWERS = Object.freeze({ claude: "codex", kimi: "codex", codex: "kimi" });
+const COMMON_KEYS = Object.keys(COMMON_DEFAULTS);
+const REVIEWER_KEYS = [...new Set(Object.values(reviewerDefaults).flatMap(Object.keys))];
+const ALL_KEYS = [...COMMON_KEYS, ...REVIEWER_KEYS];
 const CLI_ONLY_KEYS = new Set(["reviewer", "final_check_flag", "continue_thread", "fresh_each", "fast", "verbose_report_flag"]);
 
 function emit(value) {
@@ -56,39 +46,16 @@ function parseArgs(argv) {
 
 function validateValue(key, value, source) {
   const typeError = () => fail("invalid_type", `${key} has invalid type`, { field: key, source, got: typeof value });
-  if (["model", "codex_profile"].includes(key)) {
-    if (value !== null && typeof value !== "string") typeError();
-  } else if (key === "service_tier") {
-    if (value !== null && typeof value !== "string") typeError();
-    if (![null, "fast", "flex"].includes(value)) {
-      fail("invalid_value", "service_tier must be null, fast, or flex", { field: key, source });
-    }
-  } else if (key === "effort" && !["none", "minimal", "low", "medium", "high", "xhigh"].includes(value)) {
-    fail("invalid_value", "effort must be none, minimal, low, medium, high, or xhigh", { field: key, source });
-  } else if (key === "max_iter" && (!Number.isInteger(value) || value < 1 || value > 12)) {
+  if (key === "max_iter" && (!Number.isInteger(value) || value < 1 || value > 12)) {
     fail("invalid_value", "max_iter must be an integer from 1 to 12", { field: key, source });
-  } else if (key === "thread_mode" && !["fresh", "continue"].includes(value)) {
-    fail("invalid_value", "thread_mode must be fresh or continue", { field: key, source });
-  } else if (key === "final_check") {
-    if (["auto", "force"].includes(value)) {
-      fail("removed_value", `final_check=${value} was removed; use ${value === "auto" ? "never" : "always"}`, { field: key, source });
-    }
-    if (!["never", "always"].includes(value)) fail("invalid_value", "final_check must be never or always", { field: key, source });
+  } else if (key === "final_check" && value !== "never") {
+    fail("final_check_unsupported", "Only final_check=never is supported", { field: key, source });
   } else if (["lenient", "quiet", "severity_aware", "verbose_report", "update_check"].includes(key) && typeof value !== "boolean") {
     typeError();
-  } else if (key === "extra_codex_config") {
-    if (!Array.isArray(value)) typeError();
-    if (value.some((item) => typeof item !== "string" || !item.includes("="))) {
-      fail("invalid_value", "extra_codex_config items must be key=value strings", { field: key, source });
-    }
-    const forbidden = /^(?:sandbox|sandbox_permissions|approval_policy|ask_for_approval)\s*=/;
-    if (value.some((item) => forbidden.test(item))) {
-      fail("unsafe_override", "Codex sandbox and approval settings cannot be overridden", { field: key, source });
-    }
   }
 }
 
-function readObject(filePath, source, allowedKeys, { optional = true, legacy = false } = {}) {
+function readObject(filePath, source, allowedKeys, { optional = true, migrate = false } = {}) {
   if (!existsSync(filePath)) {
     if (optional) return {};
     fail("config_missing", `Config does not exist: ${filePath}`, { source });
@@ -105,14 +72,12 @@ function readObject(filePath, source, allowedKeys, { optional = true, legacy = f
   const output = {};
   for (const [key, value] of Object.entries(parsed)) {
     if (key.startsWith("_")) continue;
+    if (migrate && REVIEWER_KEYS.includes(key)) fail("config_migration_required", filePath + ": move " + key + " to reviewers/<id>.json or hosts/<host>.json → reviewers.<id>", { field: key, source, path: filePath });
     if (!allowedKeys.includes(key)) {
       fail("config_unknown_key", `${filePath} contains unknown key ${key}`, { field: key, source });
     }
     if (ALL_KEYS.includes(key)) validateValue(key, value, source);
     output[key] = value;
-  }
-  if (!legacy && output.default_reviewer !== undefined && !["codex", "kimi"].includes(output.default_reviewer)) {
-    fail("invalid_value", "default_reviewer must be codex or kimi", { field: "default_reviewer", source });
   }
   if (output.plan_dirs !== undefined && (!Array.isArray(output.plan_dirs) || output.plan_dirs.some((item) => typeof item !== "string"))) {
     fail("invalid_type", "plan_dirs must be an array of strings", { field: "plan_dirs", source });
@@ -154,8 +119,9 @@ function main() {
     process.stdout.write("Usage: load-config.mjs --merge --cli '<json>' [--host <h>] [--reviewer <id>] [--config <path>]\n");
     process.exit(args.help ? 0 : 2);
   }
-  const host = typeof args.host === "string" ? args.host : "claude";
-  if (!Object.hasOwn(HOST_DEFAULT_REVIEWERS, host)) fail("unknown_host", `Unknown host ${host}`);
+  const host = args.host ?? null;
+  if (host === "kimi") fail("removed_host", "Kimi is no longer a host");
+  if (host !== null && !isCli(host)) fail("unknown_host", "Unknown host " + host);
   let cli;
   try {
     cli = JSON.parse(typeof args.cli === "string" ? args.cli : "{}");
@@ -165,54 +131,56 @@ function main() {
   const cliLayer = mapCli(cli);
   const root = configHome();
   const sharedPath = typeof args.config === "string" ? path.resolve(args.config) : path.join(root, "config.json");
-  const legacyPath = path.join(homedir(), ".claude", "plan-tango", "config.json");
-  const useLegacy = host === "claude" && typeof args.config !== "string" && !existsSync(sharedPath) && existsSync(legacyPath);
-  const shared = readObject(sharedPath, "shared_config", ALL_KEYS, { optional: typeof args.config !== "string" });
-  const legacy = useLegacy ? readObject(legacyPath, "legacy_config", ALL_KEYS) : {};
-  const hostPath = path.join(root, "hosts", `${host}.json`);
-  const hostConfig = readObject(hostPath, "host_config", [...COMMON_KEYS, "default_reviewer", "plan_dirs", "reviewers"]);
-  const provisionalReviewer = cli.reviewer || args.reviewer || hostConfig.default_reviewer || HOST_DEFAULT_REVIEWERS[host];
-  if (!["codex", "kimi"].includes(provisionalReviewer)) fail("invalid_value", "reviewer must be codex or kimi", { field: "reviewer" });
-  const reviewerPath = path.join(root, "reviewers", `${provisionalReviewer}.json`);
-  const reviewerConfig = readObject(reviewerPath, "reviewer_config", [...REVIEWER_KEYS, "thread_mode"]);
-  const reviewerOverrides = hostConfig.reviewers || {};
-  if (!reviewerOverrides || typeof reviewerOverrides !== "object" || Array.isArray(reviewerOverrides)) {
-    fail("config_invalid_shape", "reviewers must be an object", { source: "host_config" });
+  const shared = readObject(sharedPath, "shared_config", COMMON_KEYS, { optional: typeof args.config !== "string", migrate: true });
+  const hostPath = host ? path.join(root, "hosts", host + ".json") : null;
+  const hostConfig = hostPath ? readObject(hostPath, "host_config", [...COMMON_KEYS, "default_reviewer", "plan_dirs", "reviewers"], { migrate: true }) : {};
+  const warnings = [];
+  let defaultReviewer = hostConfig.default_reviewer ?? null;
+  if (defaultReviewer === "kimi") {
+    defaultReviewer = null;
+    warnings.push(hostPath + ": Kimi was removed. Choose a reviewer.");
   }
-  for (const [reviewerId, override] of Object.entries(reviewerOverrides)) {
-    if (!["codex", "kimi"].includes(reviewerId)) fail("invalid_value", `Unknown reviewer override ${reviewerId}`, { source: "host_config" });
-    if (!override || typeof override !== "object" || Array.isArray(override)) {
-      fail("config_invalid_shape", `reviewers.${reviewerId} must be an object`, { source: "host_config" });
-    }
-    for (const [key, value] of Object.entries(override)) {
-      if (!ALL_KEYS.includes(key)) fail("config_unknown_key", `Unknown host reviewer key ${key}`, { field: key, source: "host_reviewer_config" });
-      validateValue(key, value, "host_reviewer_config");
-    }
+  if (cli.reviewer !== undefined && args.reviewer !== undefined && cli.reviewer !== args.reviewer) fail("reviewer_conflict", "Conflicting reviewer arguments");
+  const reviewer = cli.reviewer ?? args.reviewer ?? defaultReviewer;
+  for (const id of [reviewer, defaultReviewer]) {
+    if (id === "kimi") fail("removed_reviewer", "Kimi was removed. Select a new reviewer.");
+    if (id !== null && !isCli(id)) fail("unknown_reviewer", "Unknown reviewer " + id);
+    if (id !== null && id === host) fail("same_host_reviewer", "The reviewer must be different from the host");
   }
-  const hostReviewerConfig = reviewerOverrides[provisionalReviewer] || {};
-
-  const merged = { ...DEFAULTS };
-  const sources = Object.fromEntries(ALL_KEYS.map((key) => [key, "default"]));
+  const overrides = hostConfig.reviewers ?? {};
+  if (typeof overrides !== "object" || Array.isArray(overrides)) fail("config_invalid_shape", "reviewers must be an object");
+  function validate(id, values, source) {
+    if (!values || typeof values !== "object" || Array.isArray(values)) fail("config_invalid_shape", source + " must be an object");
+    const problem = validateReviewerSettings(id, values);
+    if (problem) fail(problem.error, problem.detail, { ...problem, source });
+  }
+  for (const [id, settings] of Object.entries(overrides)) {
+    if (id === "kimi") {
+      warnings.push(hostPath + ": ignoring removed reviewers.kimi");
+      continue;
+    }
+    if (id === host) fail("same_host_reviewer", "The reviewer override must differ from the host");
+    validate(id, settings, hostPath + " → reviewers." + id);
+  }
+  const reviewerPath = reviewer ? path.join(root, "reviewers", reviewer + ".json") : null;
+  const reviewerConfig = reviewerPath ? readObject(reviewerPath, "reviewer_config", Object.keys(reviewerDefaults[reviewer])) : {};
+  const reviewerCli = Object.fromEntries(Object.entries(cliLayer).filter(([key]) => REVIEWER_KEYS.includes(key)));
+  if (reviewer) {
+    validate(reviewer, reviewerConfig, reviewerPath);
+    validate(reviewer, reviewerCli, "cli");
+  } else if (Object.keys(reviewerCli).length) {
+    fail("reviewer_missing", "Select a reviewer before specifying reviewer settings");
+  }
+  const merged = { ...COMMON_DEFAULTS, ...(reviewer ? reviewerDefaults[reviewer] : {}) };
+  const sources = Object.fromEntries(Object.keys(merged).map((key) => [key, "default"]));
   mergeLayer(merged, sources, shared, "shared_config");
-  mergeLayer(merged, sources, legacy, "legacy_config");
-  mergeLayer(merged, sources, reviewerConfig, "reviewer_config");
   mergeLayer(merged, sources, hostConfig, "host_config");
-  mergeLayer(merged, sources, hostReviewerConfig, "host_reviewer_config");
+  mergeLayer(merged, sources, reviewerConfig, "reviewer_config");
+  mergeLayer(merged, sources, overrides[reviewer] || {}, "host_reviewer_config");
   mergeLayer(merged, sources, cliLayer, "cli");
-  for (const key of ALL_KEYS) validateValue(key, merged[key], sources[key]);
-  if (host !== "claude" && merged.final_check !== "never") {
-    fail("final_check_unsupported", `Host ${host} supports only final_check=never in this release`, { field: "final_check" });
-  }
-  emit({
-    merged,
-    sources,
-    warnings: useLegacy ? [`Using legacy Claude config ${legacyPath}`] : [],
-    host,
-    reviewer: provisionalReviewer,
-    default_reviewer: hostConfig.default_reviewer || HOST_DEFAULT_REVIEWERS[host],
+  emit({ merged, sources, warnings, host, reviewer, default_reviewer: defaultReviewer,
     plan_dirs: hostConfig.plan_dirs || defaultPlanDirs(host),
-    paths: { root, shared: sharedPath, host: hostPath, reviewer: reviewerPath, legacy: useLegacy ? legacyPath : null },
-  });
+    paths: { root, shared: sharedPath, host: hostPath, reviewer: reviewerPath } });
 }
 
 main();

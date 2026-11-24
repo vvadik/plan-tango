@@ -1,13 +1,9 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { validateReviewerSettings } from "../registry.mjs";
 
 const RESET_BLOCK = "<reset_iteration>\nYou are reviewing this plan again. IGNORE your previous verdicts and findings from earlier\nturns in this thread — the plan may have changed substantively. Read the plan from scratch\nas if you were a new auditor. Do not anchor on prior conclusions.\n</reset_iteration>\n\n";
-const SETTINGS_KEYS = {
-  codex: new Set(["effort", "model", "service_tier", "codex_profile", "extra_codex_config"]),
-  kimi: new Set(["model"]),
-};
-
 function emit(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
@@ -21,6 +17,10 @@ function parseArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i++) {
     const key = argv[i];
+    if (key === "--evidence") {
+      (args.evidence ||= []).push(argv[++i]);
+      continue;
+    }
     if (key === "--repo-evidence") {
       i++;
       continue;
@@ -41,11 +41,8 @@ function parseSettings(json, reviewer) {
     fail("settings_invalid_json", String(error));
   }
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) fail("settings_invalid_shape", "Settings must be an object");
-  const allowed = SETTINGS_KEYS[reviewer];
-  if (!allowed) fail("unknown_reviewer", `Unknown reviewer ${reviewer}`);
-  for (const key of Object.keys(settings)) {
-    if (!allowed.has(key)) fail("settings_extra_key", `${key} is not valid for reviewer ${reviewer}`);
-  }
+  const problem = validateReviewerSettings(reviewer, settings);
+  if (problem) fail(problem.error, problem.detail);
   if (reviewer === "codex" && (typeof settings.effort !== "string" || !settings.effort)) fail("settings_missing_effort", "Codex requires effort");
   return Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== null && value !== "" && (!Array.isArray(value) || value.length)));
 }
@@ -72,9 +69,41 @@ function main() {
   } catch (error) {
     fail("input_unreadable", String(error));
   }
+  let evidence = "Repository state is available via your tools at cwd. Inspect referenced files when checking claims.";
+  if (args.reviewer === "agy") {
+    evidence = "You have no repository tools. Review the plan and supplied evidence only. If essential evidence is missing, output INSUFFICIENT_CONTEXT: followed by the missing context.\n";
+    const paths = args.evidence || [];
+    if (paths.length > 10) fail("evidence_limit", "Select at most ten evidence files");
+    let bytes = 0;
+    try {
+      const root = realpathSync(args["repo-root"]);
+      for (const item of paths) {
+        if (!item || path.isAbsolute(item)) throw new Error("Evidence must be relative to the confirmed checkout");
+        const file = realpathSync(path.join(root, item));
+        const relative = path.relative(root, file);
+        if (!relative || relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) ||
+            !statSync(file).isFile()) throw new Error("Evidence is outside the confirmed checkout");
+        const stat = statSync(file);
+        if (stat.size + bytes > 256 * 1024) throw new Error("Evidence exceeds 256 KiB");
+        const buffer = readFileSync(file);
+        bytes += buffer.length;
+        if (bytes > 256 * 1024 || buffer.includes(0)) throw new Error("Evidence is not bounded text");
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+        evidence += "\nFile " + JSON.stringify(relative) + "\n" +
+          text.split("\n").map((line, index) => (index + 1) + ": " + line).join("\n") + "\n";
+      }
+    } catch (error) {
+      fail("invalid_evidence", error.message);
+    }
+  }
+  const settings = parseSettings(args["state-settings"], args.reviewer);
+  const outputContract = settings.output_protocol === "schema-v1"
+    ? "Return a single JSON object with verdict, summary and findings according to the supplied schema. Use ALLOW with zero findings, BLOCK with at least one numbered finding or INSUFFICIENT_CONTEXT when evidence is essential."
+    : readFileSync(new URL("../references/text-output-contract.md", import.meta.url), "utf8");
   const prompt = template
+    .replace("{{OUTPUT_CONTRACT}}", () => outputContract)
     .replace("{{RESET_BLOCK}}", canResume ? RESET_BLOCK : "")
-    .replace("{{REPO_EVIDENCE_NOTE}}", "Repository state is available via your tools at cwd. Inspect referenced files when checking claims.")
+    .replace("{{REPO_EVIDENCE_NOTE}}", () => evidence)
     .replace("{{PLAN_BODY}}", () => plan);
   const workspace = args.workspace.replace(/\\/g, "/");
   const promptFile = path.posix.join(workspace, `iter${iter}.prompt.md`);
@@ -82,12 +111,13 @@ function main() {
   const lastMessageFile = path.posix.join(workspace, `iter${iter}.last-message.txt`);
   const params = {
     reviewer: args.reviewer,
+    host: args.host || null,
     prompt_file: promptFile,
     repo_root: args["repo-root"],
     iter,
     slug: args.slug,
     output_last_message_file: lastMessageFile,
-    settings: parseSettings(args["state-settings"], args.reviewer),
+    settings,
     thread_mode: args["thread-mode"],
     resume_thread_id: canResume ? rawResume : null,
   };

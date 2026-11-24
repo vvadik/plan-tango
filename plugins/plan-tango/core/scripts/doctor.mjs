@@ -7,10 +7,9 @@ import { fileURLToPath } from "node:url";
 import { configHome } from "./runtime-paths.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const CORE_DIR = path.dirname(SCRIPT_DIR);
 
 function parseArgs(argv) {
-  const args = { host: "claude", reviewer: "codex" };
+  const args = {};
   for (let i = 0; i < argv.length; i++) {
     const value = argv[i];
     if (value === "--json") args.json = true;
@@ -57,28 +56,34 @@ function assert(condition, detail) {
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    process.stdout.write("Usage: doctor.mjs [--host <claude|kimi|codex>] [--reviewer <codex|kimi>] [--json]\n");
+    process.stdout.write("Usage: doctor.mjs [--host <codex|opencode|agy>] [--reviewer <codex|opencode|agy>] [--json]\n");
     return;
   }
+  if (!["codex", "opencode", "agy"].includes(args.host)) {
+    process.stderr.write("--host must be codex, opencode or agy\n");
+    process.exitCode = 2;
+    return;
+  }
+  const selectedArgs = args.reviewer ? ["--reviewer", args.reviewer] : [];
   const temp = realpathSync(mkdtempSync(path.join(tmpdir(), "plan-tango-doctor-")));
   const tempHome = path.join(temp, "config");
   const plan = path.join(temp, "arbitrary plan.md");
   const checks = [];
   try {
     checks.push(check("reviewer_cli", () => {
-      const result = run("run-review.mjs", ["--probe-all"]);
+      const result = run("run-review.mjs", ["--probe-all", "--host", args.host]);
       assert(result.status === 0 && result.parsed?.ok, "Reviewer probe failed");
-      const unavailable = result.parsed.reviewers.filter((item) => !item.ok);
+      const unavailable = result.parsed.reviewers.filter((item) => !item.ready && item.reviewer === args.reviewer);
       return {
-        detail: result.parsed.reviewers.map((item) => `${item.reviewer}=${item.version || "unavailable"}`).join(", "),
-        ...(unavailable.length ? { ok: false, detail: `Unavailable reviewers: ${unavailable.map((item) => `${item.reviewer}: ${item.error}`).join("; ")}` } : {}),
+        detail: result.parsed.reviewers.map((item) => `${item.reviewer}=${item.version || "unavailable"}${item.reason ? " (" + item.reason + ")" : ""}`).join(", "),
+        ...(unavailable.length ? { ok: false, detail: `Unavailable reviewers: ${unavailable.map((item) => `${item.reviewer}: ${item.error || item.reason}`).join("; ")}` } : {}),
       };
     }));
 
     checks.push(check("current_config", () => {
-      const result = run("load-config.mjs", ["--merge", "--host", args.host, "--reviewer", args.reviewer, "--cli", "{}"]);
+      const result = run("load-config.mjs", ["--merge", "--host", args.host, ...selectedArgs, "--cli", "{}"]);
       assert(result.status === 0 && result.parsed?.merged, result.parsed?.detail || result.stderr || "Current config rejected");
-      return { detail: `${args.host} → ${args.reviewer}; config root ${result.parsed.paths.root}` };
+      return { detail: `${args.host} → ${result.parsed.reviewer || "choose reviewer"}; config root ${result.parsed.paths.root}; model and quota not_checked` };
     }));
 
     checks.push(check("config_precedence", () => {
@@ -86,16 +91,16 @@ function main() {
       mkdirSync(path.join(tempHome, "reviewers"), { recursive: true });
       writeFileSync(path.join(tempHome, "config.json"), JSON.stringify({ max_iter: 5 }));
       writeFileSync(path.join(tempHome, "reviewers", "codex.json"), JSON.stringify({ effort: "low" }));
-      writeFileSync(path.join(tempHome, "hosts", "kimi.json"), JSON.stringify({ max_iter: 4, reviewers: { codex: { effort: "medium" } } }));
+      writeFileSync(path.join(tempHome, "hosts", "agy.json"), JSON.stringify({ max_iter: 4, reviewers: { codex: { effort: "medium" } } }));
       const env = { PLAN_TANGO_HOME: tempHome };
-      const layered = run("load-config.mjs", ["--merge", "--host", "kimi", "--reviewer", "codex", "--cli", "{}"], { env });
+      const layered = run("load-config.mjs", ["--merge", "--host", "agy", "--reviewer", "codex", "--cli", "{}"], { env });
       assert(layered.parsed?.merged.max_iter === 4, "Host config did not override shared config");
       assert(layered.parsed?.merged.effort === "medium", "Host reviewer override did not win");
-      const cli = run("load-config.mjs", ["--merge", "--host", "kimi", "--reviewer", "codex", "--cli", '{"max_iter":3,"effort":"high"}'], { env });
+      const cli = run("load-config.mjs", ["--merge", "--host", "agy", "--reviewer", "codex", "--cli", '{"max_iter":3,"effort":"high"}'], { env });
       assert(cli.parsed?.merged.max_iter === 3 && cli.parsed?.merged.effort === "high", "CLI did not override configs");
       const invalidHome = path.join(temp, "invalid-config-home");
       const candidate = path.join(temp, "invalid-host.json");
-      writeFileSync(candidate, JSON.stringify({ default_reviewer: "kimi", reviewers: { kimi: { thread_mode: "bogus" }, codex: { effort: "medium" } } }));
+      writeFileSync(candidate, JSON.stringify({ default_reviewer: "kimi", reviewers: { agy: { thread_mode: "bogus" } } }));
       const invalid = run("write-config.mjs", ["--file", candidate, "--scope", "host", "--host", "codex"], { env: { PLAN_TANGO_HOME: invalidHome } });
       assert(invalid.status === 2 && invalid.parsed?.error === "invalid_value", "Writer accepted an invalid non-selected reviewer override");
       assert(!existsSync(path.join(invalidHome, "hosts", "codex.json")), "Invalid host config reached the live target");
@@ -103,8 +108,10 @@ function main() {
     }));
 
     checks.push(check("plan_and_artifacts", () => {
+      const env = { PLAN_TANGO_HOME: tempHome };
+      const invoke = (script, args, options) => run(script, args, { ...options, env });
       writeFileSync(plan, "# Doctor plan\n\nThis disposable plan validates arbitrary Markdown paths and artifact placement. It contains enough text to pass the minimum plan-size check. Additional detail makes the fixture representative of a real implementation plan with explicit verification and cleanup steps.\n");
-      const validation = run("plan-paths.mjs", ["--validate", plan]);
+      const validation = invoke("plan-paths.mjs", ["--validate", plan]);
       assert(validation.parsed?.ok && validation.parsed.plan_path === plan, `Arbitrary plan rejected: ${validation.stdout}`);
       const slug = validation.parsed.slug;
       const collisionA = path.join(temp, "a b.md");
@@ -113,29 +120,29 @@ function main() {
       for (const candidate of [collisionA, collisionB, cyrillicPlan]) writeFileSync(candidate, readFileSync(plan));
       const distinctSlugs = [collisionA, collisionB, cyrillicPlan].map((candidate) => run("plan-paths.mjs", ["--validate", candidate]).parsed?.slug);
       assert(new Set(distinctSlugs).size === 3 && !distinctSlugs.includes(null), "Plan artifact identities collide");
-      const workspace = run("workspace.mjs", ["ensure", "--slug", slug, "--plan", plan]);
-      assert(workspace.parsed?.ok && path.dirname(workspace.parsed.path) === temp, "Workspace is not beside plan");
-      const lock = run("lock.mjs", ["acquire", "--slug", slug, "--plan", plan]);
-      assert(lock.parsed?.ok && path.dirname(lock.parsed.lock_path) === temp, "Lock acquire failed");
-      const statePath = path.join(temp, `${slug}-tango.state.json`);
-      writeFileSync(statePath, JSON.stringify({ iter: 0, findings_history: [], last_known_plan_hash: validation.parsed.ok ? run("plan-paths.mjs", ["--hash", plan]).parsed.hash : null }));
+      const workspace = invoke("workspace.mjs", ["ensure", "--slug", slug, "--plan", plan]);
+      assert(workspace.parsed?.ok && workspace.parsed.path.startsWith(path.join(tempHome, "runs") + path.sep), "Workspace is outside expected private runtime");
+      const lock = invoke("lock.mjs", ["acquire", "--slug", slug, "--plan", plan]);
+      assert(lock.parsed?.ok && lock.parsed.lock_path.startsWith(path.join(tempHome, "runs") + path.sep), "Lock acquire failed");
+      const statePath = path.join(path.dirname(lock.parsed.lock_path), "state.json");
+      writeFileSync(statePath, JSON.stringify({ iter: 0, findings_history: [], last_known_plan_hash: validation.parsed.ok ? invoke("plan-paths.mjs", ["--hash", plan]).parsed.hash : null }));
       const payload = JSON.stringify({ state_path: statePath, iter: 1, plan_path: plan, finding_hashes: ["one"], reviewer_session_id: "session-test", lock: { slug, session_id: lock.parsed.session_id } });
-      const committed = run("commit-iter.mjs", [], { input: payload });
+      const committed = invoke("commit-iter.mjs", [], { input: payload });
       assert(committed.parsed?.ok && committed.parsed.reviewer_session_id === "session-test", `Commit failed: ${committed.stdout}`);
-      const repeated = run("commit-iter.mjs", [], { input: payload });
+      const repeated = invoke("commit-iter.mjs", [], { input: payload });
       assert(repeated.parsed?.reason === "iter_already_committed", "Commit is not idempotent");
-      const snapshot = run("snapshot.mjs", ["--plan", plan, "--iter", "1"]);
+      const snapshot = invoke("snapshot.mjs", ["--plan", plan, "--iter", "1"]);
       assert(snapshot.parsed?.ok && existsSync(snapshot.parsed.snapshot), "Snapshot failed");
-      const ledgerInput = JSON.stringify({ plan_path: plan, run_id: "run-one", iter: 1, attempt: 1, response: { verdict: "ALLOW", reviewer: "kimi", session_id: "session-test", findings: [] }, entries: [], final_status: "converged" });
-      const ledger = run("ledger.mjs", [], { input: ledgerInput });
-      const ledgerAgain = run("ledger.mjs", [], { input: ledgerInput });
+      const ledgerInput = JSON.stringify({ plan_path: plan, run_id: "run-one", iter: 1, attempt: 1, response: { verdict: "ALLOW", reviewer: "agy", session_id: "session-test", findings: [] }, entries: [], final_status: "converged" });
+      const ledger = invoke("ledger.mjs", [], { input: ledgerInput });
+      const ledgerAgain = invoke("ledger.mjs", [], { input: ledgerInput });
       assert(ledger.parsed?.ok && ledgerAgain.parsed?.already_recorded, "Ledger append is not idempotent");
       const newRun = JSON.parse(ledgerInput);
       newRun.run_id = "run-two";
       newRun.response.verdict = "BLOCK";
       newRun.response.findings = [{ severity: "major" }];
       delete newRun.final_status;
-      const newRunResult = run("ledger.mjs", [], { input: JSON.stringify(newRun) });
+      const newRunResult = invoke("ledger.mjs", [], { input: JSON.stringify(newRun) });
       assert(newRunResult.parsed?.ok && !newRunResult.parsed.already_recorded, "Ledger drops a new run at the same iteration");
       const savedLedger = JSON.parse(readFileSync(ledger.parsed.ledger_path, "utf8"));
       assert(savedLedger.iterations.length === 2 && !savedLedger.final_status, "Ledger retains stale final status across runs");
@@ -143,16 +150,16 @@ function main() {
       retry.run_id = "run-three";
       retry.response.verdict = "ERROR";
       retry.final_status = "error";
-      run("ledger.mjs", [], { input: JSON.stringify(retry) });
+      invoke("ledger.mjs", [], { input: JSON.stringify(retry) });
       retry.attempt = 2;
       retry.response.verdict = "ALLOW";
       delete retry.final_status;
-      run("ledger.mjs", [], { input: JSON.stringify(retry) });
+      invoke("ledger.mjs", [], { input: JSON.stringify(retry) });
       const retriedLedger = JSON.parse(readFileSync(ledger.parsed.ledger_path, "utf8"));
       assert(retriedLedger.iterations.length === 4 && !retriedLedger.final_status, "Ledger retains stale final status across same-run attempts");
-      const released = run("lock.mjs", ["release", "--slug", slug, "--plan", plan, "--session", lock.parsed.session_id]);
+      const released = invoke("lock.mjs", ["release", "--slug", slug, "--plan", plan, "--session", lock.parsed.session_id]);
       assert(released.parsed?.ok, "Lock release failed");
-      const cleaned = run("workspace.mjs", ["cleanup", "--slug", slug, "--plan", plan]);
+      const cleaned = invoke("workspace.mjs", ["cleanup", "--slug", slug, "--plan", plan]);
       assert(cleaned.parsed?.ok && !existsSync(workspace.parsed.path), "Workspace cleanup failed");
       return { detail: "arbitrary path, workspace, lock, snapshot, commit and idempotency" };
     }));
@@ -172,14 +179,11 @@ function main() {
     }));
 
     checks.push(check("reviewer_error_paths", () => {
-      for (const reviewer of ["codex", "kimi"]) {
+      for (const reviewer of ["codex", "opencode", "agy"]) {
         const result = run("run-review.mjs", ["--reviewer", reviewer]);
         assert(result.parsed?.verdict === "ERROR" && result.parsed?.reason === "params_missing", `${reviewer} missing-params path failed`);
       }
-      const agent = readFileSync(path.join(CORE_DIR, "agents", "kimi-reviewer.md"), "utf8");
-      assert(/^\s*- Read$/m.test(agent) && /^\s*- Grep$/m.test(agent) && /^\s*- Glob$/m.test(agent), "Kimi read-only tools missing");
-      assert(!/^\s*- (?:Bash|Edit|Write)$/m.test(agent) && /subagents:\s*\[\]/.test(agent), "Kimi reviewer has unsafe capabilities");
-      return { detail: "both wrappers return structured errors; Kimi profile is read-only" };
+      return { detail: "all reviewer wrappers return structured errors" };
     }));
   } finally {
     rmSync(temp, { recursive: true, force: true });

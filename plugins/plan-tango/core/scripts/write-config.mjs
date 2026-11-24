@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameS
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCli } from "../registry.mjs";
 import { configHome } from "./runtime-paths.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -36,8 +37,8 @@ function main() {
   if (!tempPath) fail("missing_arg", "--file is required");
   if (!existsSync(tempPath)) fail("temp_missing", `Temp file not found: ${tempPath}`);
   if (!["shared", "host", "reviewer"].includes(args.scope)) fail("invalid_scope", "scope must be shared, host, or reviewer", tempPath);
-  if (args.scope === "host" && !["claude", "kimi", "codex"].includes(args.host)) fail("missing_host", "A valid --host is required", tempPath);
-  if (args.scope === "reviewer" && !["codex", "kimi"].includes(args.reviewer)) fail("missing_reviewer", "A valid --reviewer is required", tempPath);
+  if (args.scope === "host" && !isCli(args.host)) fail("missing_host", "A valid --host is required", tempPath);
+  if (args.scope === "reviewer" && !isCli(args.reviewer)) fail("missing_reviewer", "A valid --reviewer is required", tempPath);
 
   let candidate;
   try {
@@ -51,11 +52,12 @@ function main() {
 
   mkdirSync(configHome(), { recursive: true });
   const validationRoot = mkdtempSync(path.join(configHome(), ".validate-"));
-  const host = args.host || "claude";
-  const reviewer = args.reviewer || (args.scope === "host" ? null : "codex");
+  const host = args.scope === "host" ? args.host : null;
+  const reviewer = args.scope === "reviewer" ? args.reviewer : null;
   let validationError = null;
   try {
-    const loaderArgs = ["--merge", "--host", host, "--cli", "{}"];
+    const loaderArgs = ["--merge", "--cli", "{}"];
+    if (host) loaderArgs.push("--host", host);
     if (reviewer) loaderArgs.push("--reviewer", reviewer);
     if (args.scope === "shared") loaderArgs.push("--config", tempPath);
     else {

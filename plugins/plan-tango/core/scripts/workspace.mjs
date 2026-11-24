@@ -74,7 +74,7 @@ function cleanupCmd(slug, planPath) {
     }
     const realTarget = realpathSync.native(expected);
     const realParent = realpathSync.native(parent);
-    if (path.dirname(realTarget) !== realParent || path.basename(realTarget) !== `${slug}-tango.workspace`) {
+    if (path.dirname(realTarget) !== realParent || path.basename(realTarget) !== "workspace") {
       emit({ ok: false, reason: "canonical_mismatch", path: expected, real_target: realTarget });
       process.exit(1);
     }

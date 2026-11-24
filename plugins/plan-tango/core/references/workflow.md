@@ -4,14 +4,14 @@ The host adapter supplies `CORE` (absolute core directory), `HOST`, and the raw 
 
 ## Arguments and reviewer selection
 
-Supported common arguments: optional plan path/slug, `--reviewer codex|kimi`, `--max-iter N`, `--lenient`, `--resume`, `--takeover`, `--continue-thread`, `--fresh-each`, `--quiet`, `--verbose-report`, `--final-check` (Claude only). Codex reviewer also accepts `--effort`, `--model`, `--service-tier`, `--fast`, `--codex-profile`. Kimi reviewer accepts `--model`.
+Supported common arguments: optional plan path/slug, `--reviewer codex|opencode|agy`, `--max-iter N`, `--lenient`, `--resume`, `--takeover`, `--continue-thread`, `--fresh-each`, `--quiet`, `--verbose-report`. Codex reviewer also accepts `--effort`, `--model`, `--service-tier`, `--fast`, `--codex-profile`. OpenCode accepts `--model <provider/model[#variant]>`. Antigravity accepts `--model` and `--effort`.
 
 Build the CLI JSON expected by `load-config.mjs`; use underscores in keys and the synthetic boolean flags `final_check_flag`, `continue_thread`, `fresh_each`, `fast`, `verbose_report_flag`. Reject unknown flags before init.
 
 Before init, run:
 
 ```bash
-node <CORE>/scripts/run-review.mjs --probe-all
+node <CORE>/scripts/run-review.mjs --probe-all --host <HOST>
 node <CORE>/scripts/load-config.mjs --merge --host <HOST> --cli '<CLI_JSON>'
 ```
 
@@ -21,7 +21,7 @@ If `--reviewer` was supplied, use it. Otherwise use the host adapter's native qu
 
 ```bash
 node <CORE>/scripts/init.mjs \
-  --host <HOST> --reviewer <REVIEWER> --cli '<CLI_JSON>' \
+  --host <HOST> --reviewer <REVIEWER> --repo-root <confirmed-checkout> --cli '<CLI_JSON>' \
   [--plan-arg <path-or-slug>] [--active-plan <absolute-path>] \
   [--resume] [--takeover]
 ```
@@ -36,11 +36,11 @@ While `N = state.iter + 1` is at most `state.settings.max_iter`:
 
 1. Compute `plan_path` SHA-256 with `plan-paths.mjs --hash`. If it differs from `state.last_known_plan_hash`, stop with `external-modification`; do not call the reviewer.
 2. Snapshot with `snapshot.mjs --plan <plan_path> --iter <N>`.
-3. Build iteration artifacts. `reviewer_session` is `state.reviewer_session_id ?? state.codex_thread_id ?? null`. For Codex pass only `effort`, `model`, `service_tier`, `codex_profile`, `extra_codex_config`; for Kimi pass only `model`.
+3. Build iteration artifacts. `reviewer_session` is `state.reviewer_session_id ?? state.codex_thread_id ?? null`. Pass only the selected reviewer's settings, as described in the registry. In fresh mode pass a null session ID.
 
    ```bash
    node <CORE>/scripts/prepare-iter.mjs \
-     --slug <slug> --iter <N> --reviewer <REVIEWER> \
+     --slug <slug> --iter <N> --host <HOST> --reviewer <REVIEWER> \
      --plan <plan_path> --repo-root <repo_root> \
      --thread-mode <state.settings.thread_mode> --resume-thread-id <reviewer_session> \
      --state-settings '<REVIEWER_SETTINGS_JSON>' --workspace <workspace_path> \
@@ -48,12 +48,12 @@ While `N = state.iter + 1` is at most `state.settings.max_iter`:
    ```
 
 4. Run `node <CORE>/scripts/run-review.mjs --reviewer <REVIEWER> <iterN.params.json>`. Add `--verbose-output` when verbose report needs raw text.
-5. On `ERROR`, print reason and diagnostics, then stop. Authentication errors must name the reviewer's login command. On `MALFORMED`, retry once with `--fresh-retry`; if still malformed, stop and show raw output.
+5. On `ERROR`, print reason and diagnostics, then stop. Authentication errors must name the reviewer's login command. On `MALFORMED`, record the attempt and stop. A further request requires an explicit new attempt.
 6. For a valid verdict, pass `{plan_path, findings}` to `apply-fixes.mjs` on stdin. Read `classified`, `edit_plan`, `ledger_template`, and `advisory_plan`.
 7. Call `evaluate-stop.mjs` on stdin with:
 
    ```json
-   {"verdict":"ALLOW|BLOCK","findings":[],"classified":[],"settings":{"severity_aware":true,"lenient":false,"max_iter":6},"current_iter":1,"history":[],"prev_severity_counts":{},"fresh_thread_fallback":false}
+   {"verdict":"ALLOW|BLOCK","findings":[],"classified":[],"settings":{"severity_aware":true,"lenient":false,"max_iter":6},"current_iter":1,"history":[],"prev_severity_counts":{}}
    ```
 
    Use prior-iteration history only and previous ledger severity counts. Follow the returned action/status exactly:
@@ -70,11 +70,7 @@ While `N = state.iter + 1` is at most `state.settings.max_iter`:
     printf '%s' '<JSON>' | node <CORE>/scripts/commit-iter.mjs
     ```
 
-    Input: `{state_path, iter:N, plan_path, finding_hashes, verdict, reviewer_session_id:response.session_id, fallback_to_fresh, lock:{slug, session_id:lock_session_id}, history_window:3}`. Treat `iter_already_committed` as success; any other refusal is terminal. Refresh `state` from disk after commit.
-
-## Final-check capability
-
-The shared core does not assume Opus or subagents. Run a final check only when the host adapter provides it and `state.settings.final_check === "always"` on `converged`, `converged-lenient`, or `converged-with-polish`. The host returns the same verdict contract. A clean or polish-only final check ends `converged-final`; critical/major findings permit one corrective plan-only pass and one reviewer re-review. Never loop final checks.
+    Input: `{state_path, iter:N, plan_path, finding_hashes, verdict, reviewer_session_id:response.session_id, lock:{slug, session_id:lock_session_id}, history_window:3}`. Treat `iter_already_committed` as success; any other refusal is terminal. Refresh `state` from disk after commit.
 
 ## Summary and cleanup
 

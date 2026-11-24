@@ -1,3 +1,4 @@
+import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -18,14 +19,9 @@ export function materializedPlansRoot() {
   return path.join(configHome(), "plans");
 }
 
-export function defaultPlanDirs(host = "claude") {
-  if (host === "kimi") {
-    return [path.join(homedir(), ".kimi-code", "sessions"), materializedPlansRoot()];
-  }
-  if (host === "codex") {
-    return [path.join(homedir(), ".codex", "plans"), materializedPlansRoot()];
-  }
-  return [path.join(homedir(), ".claude", "plans")];
+export function defaultPlanDirs(host) {
+  if (host === "codex") return [path.join(homedir(), ".codex", "plans"), materializedPlansRoot()];
+  return [materializedPlansRoot()];
 }
 
 export function legacySlugForPlan(planPath) {
@@ -39,8 +35,26 @@ export function slugForPlan(planPath) {
   return `${base}-${identity}`;
 }
 
-export function artifactPath(planPath, kind) {
+export function previousArtifactPath(planPath, kind) {
   return path.join(path.dirname(path.resolve(planPath)), `${slugForPlan(planPath)}-tango.${kind}`);
+}
+
+export function artifactPath(planPath, kind) {
+  const canonical = realpathSync(planPath);
+  const root = path.join(configHome(), "runs");
+  const run = path.join(root, slugForPlan(canonical));
+  for (const dir of [root, run]) {
+    if (existsSync(dir) && !lstatSync(dir).isDirectory()) throw new Error("Unsafe runtime directory: " + dir);
+  }
+  const target = path.join(run, kind);
+  if (existsSync(target) && lstatSync(target).isSymbolicLink()) throw new Error("Unsafe runtime path: " + target);
+  return target;
+}
+
+export function ensureRunDirectory(planPath) {
+  const dir = path.dirname(artifactPath(planPath, "state.json"));
+  mkdirSync(dir, { mode: 0o700, recursive: true });
+  return dir;
 }
 
 export function legacyArtifactPath(planPath, kind) {

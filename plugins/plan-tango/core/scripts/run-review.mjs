@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { getReviewer, probeReviewers } from "../reviewers/index.mjs";
+import { getReviewer, probeReviewers, probeReviewer } from "../reviewers/index.mjs";
+import { isCli, validateReviewerSettings } from "../registry.mjs";
 import { emit, readParams } from "../reviewers/common.mjs";
 
 function parseArgs(argv) {
@@ -21,7 +22,7 @@ function parseArgs(argv) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args["probe-all"]) {
-    emit({ ok: true, reviewers: await probeReviewers() });
+    emit({ ok: true, reviewers: await probeReviewers(args.host) });
     return;
   }
   const reviewerId = args.reviewer;
@@ -32,7 +33,7 @@ async function main() {
   try {
     const reviewer = await getReviewer(reviewerId);
     if (args.probe) {
-      emit(await reviewer.probe());
+      emit(await probeReviewer(reviewerId, args.host));
       return;
     }
     const params = readParams(args._[0]);
@@ -40,13 +41,13 @@ async function main() {
       emit({ verdict: "ERROR", reason: "reviewer_mismatch", expected: params.reviewer, actual: reviewerId });
       return;
     }
-    const forcedFresh = args["fresh-retry"] === true && Boolean(params.resume_thread_id);
-    if (args["fresh-retry"]) params.resume_thread_id = null;
-    const result = await reviewer.run(params, { verbose: args["verbose-output"] === true });
-    if (forcedFresh && result.session_id) {
-      result.fallback_to_fresh = true;
-      result.forced_fresh_retry = true;
-    }
+    const host = params.host || args.host;
+    if (!isCli(host)) throw Object.assign(new Error("Host is required"), { reason: "host_missing" });
+    if (host === reviewerId) throw Object.assign(new Error("Choose a different reviewer"), { reason: "same_host_reviewer" });
+    const settingsError = validateReviewerSettings(reviewerId, { ...params.settings, thread_mode: params.thread_mode });
+    if (settingsError) throw Object.assign(new Error(settingsError.detail), { reason: settingsError.error });
+    if (args["fresh-retry"]) throw Object.assign(new Error("Start an explicit fresh run"), { reason: "automatic_retry_removed" });
+    const result = await reviewer.run({ ...params, host }, { verbose: args["verbose-output"] === true });
     emit(result);
   } catch (error) {
     emit({

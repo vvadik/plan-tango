@@ -101,10 +101,14 @@ function main() {
   const previousThread = state.reviewer_session_id ?? state.codex_thread_id ?? null;
   const incomingValue = input.reviewer_session_id ?? input.codex_thread_id;
   const incomingThread = typeof incomingValue === "string" && incomingValue ? incomingValue : null;
-  if (incomingThread && (input.fallback_to_fresh === true || previousThread === null)) {
-    state.reviewer_session_id = incomingThread;
-  } else if (previousThread !== null) {
-    state.reviewer_session_id = previousThread;
+  state.last_session_id = incomingThread || null;
+  if (state.settings?.thread_mode === "fresh") {
+    state.reviewer_session_id = null;
+  } else {
+    if (previousThread && incomingThread && previousThread !== incomingThread) {
+      refuse("reviewer_session_mismatch");
+    }
+    state.reviewer_session_id = incomingThread || previousThread;
   }
   if (Object.hasOwn(state, "codex_thread_id")) state.codex_thread_id = state.reviewer_session_id ?? null;
   const threadChanged = (state.reviewer_session_id ?? null) !== previousThread;

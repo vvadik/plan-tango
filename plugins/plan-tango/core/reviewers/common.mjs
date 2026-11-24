@@ -1,5 +1,6 @@
+import { StringDecoder } from "node:string_decoder";
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -39,52 +40,81 @@ export function readParams(filePath) {
   return params;
 }
 
-export function runProcess(command, args, { cwd, input = "", env = process.env } = {}) {
+export function runProcess(command, args, { cwd, input = "", env = process.env,
+    timeoutMs = Number(process.env.PLAN_TANGO_REVIEW_TIMEOUT_MS) || 600000, beforeInput } = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
-    let child;
-    try {
-      child = spawn(command, args, {
-        cwd,
-        env,
-        windowsHide: true,
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-    } catch (error) {
-      resolve({ spawn_error: String(error), exit_code: -1, stdout: "", stderr: "", seconds: 0 });
-      return;
+    const group = process.platform !== "win32";
+    const child = spawn(command, args, { cwd, env, detached: group, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const output = new StringDecoder("utf8");
+    const diagnostics = new StringDecoder("utf8");
+    let stdout = "", stderr = "", reason, killTimer, spawnError, sent = false;
+    let stdoutBytes = 0, stderrBytes = 0, offset = 0;
+    function signal(name) {
+      try {
+        if (group && child.pid) process.kill(-child.pid, name);
+        else child.kill(name);
+      } catch (error) {
+        if (error.code !== "ESRCH") spawnError = error.message;
+      }
     }
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    const timeoutMs = Number(process.env.PLAN_TANGO_REVIEW_TIMEOUT_MS || 0);
-    const timer = timeoutMs > 0 ? setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGTERM");
-    }, timeoutMs) : null;
-    child.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
-    child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
-    child.on("error", (error) => {
-      if (timer) clearTimeout(timer);
-      resolve({ spawn_error: String(error), exit_code: -1, stdout, stderr, seconds: (Date.now() - started) / 1000 });
+    function stop(code) {
+      if (reason) return;
+      reason = code;
+      child.stdin.destroy();
+      signal("SIGTERM");
+      killTimer = setTimeout(() => signal("SIGKILL"), 3000);
+    }
+    function send() {
+      if (!sent && !reason) {
+        sent = true;
+        child.stdin.end(input, "utf8");
+      }
+    }
+    const interrupt = () => stop("reviewer_interrupted");
+    process.once("SIGINT", interrupt);
+    process.once("SIGTERM", interrupt);
+    const timer = setTimeout(() => stop("reviewer_timeout"), timeoutMs);
+    const preflight = beforeInput ? setTimeout(() => stop("reviewer_profile_unverified"), 15000) : null;
+    child.stdin.on("error", () => {});
+    child.stdout.on("data", (chunk) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > 16 * 1024 * 1024) return stop("reviewer_output_limit");
+      stdout += output.write(chunk);
+      if (beforeInput && !sent && !reason) {
+        let newline;
+        while (!sent && (newline = stdout.indexOf("\n", offset)) >= 0) {
+          try {
+            if (beforeInput(JSON.parse(stdout.slice(offset, newline)))) {
+              clearTimeout(preflight);
+              send();
+            }
+          } catch {
+            return stop("reviewer_profile_unverified");
+          }
+          offset = newline + 1;
+        }
+      }
     });
+    child.stderr.on("data", (chunk) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes > 1024 * 1024) return stop("reviewer_output_limit");
+      stderr += diagnostics.write(chunk);
+    });
+    child.on("error", (error) => { spawnError = error.message; });
     child.on("close", (code) => {
-      if (timer) clearTimeout(timer);
-      resolve({
-        exit_code: code,
-        stdout,
-        stderr: timedOut ? `${stderr}\nReview timed out after ${timeoutMs}ms` : stderr,
-        timed_out: timedOut,
-        seconds: Number(((Date.now() - started) / 1000).toFixed(2)),
-      });
+      clearTimeout(timer);
+      clearTimeout(preflight);
+      clearTimeout(killTimer);
+      if (reason) signal("SIGKILL");
+      process.removeListener("SIGINT", interrupt);
+      process.removeListener("SIGTERM", interrupt);
+      resolve({ exit_code: reason ? null : code, stdout: stdout + output.end(),
+        stderr: stderr + diagnostics.end(), ...(reason ? { reason } : {}),
+        ...(spawnError ? { spawn_error: spawnError } : {}),
+        seconds: Number(((Date.now() - started) / 1000).toFixed(2)) });
     });
-    try {
-      child.stdin.end(input, "utf8");
-    } catch (error) {
-      if (timer) clearTimeout(timer);
-      child.kill("SIGTERM");
-      resolve({ spawn_error: String(error), exit_code: -1, stdout, stderr, seconds: 0 });
-    }
+    if (!beforeInput) send();
   });
 }
 
@@ -121,9 +151,28 @@ export function clearOutput(filePath) {
   writeFileSync(filePath, "", "utf8");
 }
 
-export function probeCommand(id, command = id) {
-  const result = spawnSync(command, ["--version"], {
+export function resolveBinary(command, env = process.env) {
+  if (path.isAbsolute(command)) return realpathSync(command);
+  for (const dir of (env.PATH || "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, command);
+    try {
+      accessSync(candidate, constants.X_OK);
+      return realpathSync(candidate);
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+export function probeCommand(id, command = id, env = process.env) {
+  const executable = resolveBinary(command, env);
+  if (!executable) return { ok: false, reviewer: id, command, version: null, error: command + " not found in PATH" };
+  const result = spawnSync(executable, ["--version"], {
     encoding: "utf8",
+    env,
+    timeout: 15000,
     shell: process.platform === "win32",
     windowsHide: true,
   });
@@ -131,8 +180,28 @@ export function probeCommand(id, command = id) {
   return {
     ok: result.status === 0 && Boolean(version),
     reviewer: id,
-    command,
+    command: executable,
     version: version || null,
     error: result.status === 0 && version ? null : (result.stderr || result.error?.message || `${command} --version failed`).trim(),
   };
+}
+
+export function ndjson(stdout) {
+  return stdout.split(/\r?\n/).filter(Boolean).map(line => {
+    if (Buffer.byteLength(line) > 1024 * 1024) throw new Error("NDJSON line is too large");
+    return JSON.parse(line);
+  });
+}
+
+export async function textResult(reviewer, params, text, sessionId, seconds) {
+  if (!text?.trim()) return { reviewer, verdict: "MALFORMED", reason: "reviewer_empty_output" };
+  writeFileSync(params.output_last_message_file, text, { mode: 0o600 });
+  const result = await parseVerdict(text);
+  if (result.verdict === "BLOCK" && result.findings?.some(item =>
+    !item.title?.trim() || !item.location?.trim() || !item.problem?.trim() || !item.fix?.trim())) {
+    return { reviewer, verdict: "MALFORMED", reason: "incomplete_finding" };
+  }
+  delete result.raw_final_message;
+  return { ...result, reviewer, session_id: sessionId, reviewer_seconds: seconds,
+    last_message_path: params.output_last_message_file };
 }

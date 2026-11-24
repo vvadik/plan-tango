@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "findings"],
+  "properties": {
+    "verdict": { "enum": ["ALLOW", "BLOCK", "INSUFFICIENT_CONTEXT"] },
+    "summary": { "type": "string" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["n", "severity", "title", "location", "problem", "fix"],
+        "properties": {
+          "n": { "type": "integer" },
+          "severity": { "enum": ["critical", "major", "minor", "nit"] },
+          "title": { "type": "string" },
+          "location": { "type": "string" },
+          "problem": { "type": "string" },
+          "fix": { "type": "string" }
+        }
+      }
+    }
+  }
+}
