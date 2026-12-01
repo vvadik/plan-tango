@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { artifactPath, slugForPlan } from "./runtime-paths.mjs";
@@ -38,28 +38,61 @@ function hash(text) {
   return createHash("sha256").update(text).digest("hex");
 }
 
+function sectionBounds(headings, heading, textLength) {
+  const next = headings.find(item => item.index > heading.index && item[1].length <= heading[1].length);
+  return { start: heading.index, end: next?.index ?? textLength };
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function candidateRange(text, hint) {
-  const name = hint.trim().replace(/^#+\s*/, "").toLowerCase();
+  const name = String(hint || "").trim().replace(/^`+|`+$/g, "").replace(/^#+\s*/, "").toLowerCase();
   if (!name) return null;
   const headings = [...text.matchAll(/^([#]{1,6})\s+(.*?)\s*$/gm)];
-  const matching = headings.filter(heading => heading[2].trim().toLowerCase() === name);
-  if (matching.length !== 1) return null;
-  const heading = matching[0];
-  const next = headings.find(item => item.index > heading.index && item[1].length <= heading[1].length);
-  return { start: heading.index, end: next?.index ?? text.length };
+  const exact = headings.filter(heading => heading[2].trim().toLowerCase() === name);
+  if (exact.length === 1) return sectionBounds(headings, exact[0], text.length);
+  const matched = headings.filter(heading => {
+    const title = heading[2].trim().toLowerCase();
+    if (!title) return false;
+    const candidates = [title];
+    if (title.length > 3 && title.endsWith("s")) candidates.push(title.slice(0, -1));
+    return candidates.some(candidate => new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escapeRegExp(candidate)}(?:$|[^\\p{L}\\p{N}_])`, "iu").test(name));
+  });
+  if (!matched.length) return null;
+  const bounds = matched.map(heading => sectionBounds(headings, heading, text.length));
+  return {
+    start: Math.min(...bounds.map(item => item.start)),
+    end: Math.max(...bounds.map(item => item.end)),
+  };
+}
+
+function mergeRanges(ranges) {
+  const sorted = ranges.slice().sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged = [];
+  for (const range of sorted) {
+    const last = merged.at(-1);
+    if (!last || range.start > last.end) merged.push({ ...range });
+    else if (range.end > last.end) last.end = range.end;
+  }
+  return merged;
 }
 
 function validateEdits(before, after, edits) {
-  const sorted = edits.slice().sort((a, b) => a.range.start - b.range.start);
+  if ((!edits.length && before !== after) || (edits.length && before === after)) throw new Error("unexpected_plan_diff");
+  if (!edits.length) return;
+  if (edits.some(edit => !edit.range)) return;
+  const merged = mergeRanges(edits.map(edit => edit.range));
   let beforeOffset = 0;
   let afterOffset = 0;
   const originalRanges = [];
   const segments = [];
-  for (const edit of sorted) {
-    if (!edit.range || edit.range.start < beforeOffset) throw new Error("invalid_edit_scope");
-    segments.push(before.slice(beforeOffset, edit.range.start));
-    originalRanges.push(before.slice(edit.range.start, edit.range.end));
-    beforeOffset = edit.range.end;
+  for (const range of merged) {
+    if (range.start < beforeOffset) throw new Error("invalid_edit_scope");
+    segments.push(before.slice(beforeOffset, range.start));
+    originalRanges.push(before.slice(range.start, range.end));
+    beforeOffset = range.end;
   }
   segments.push(before.slice(beforeOffset));
   for (const [index, segment] of segments.entries()) {
@@ -77,7 +110,6 @@ function validateEdits(before, after, edits) {
       afterOffset = boundary + segment.length;
     }
   }
-  if ((!edits.length && before !== after) || (edits.length && before === after)) throw new Error("unexpected_plan_diff");
 }
 
 function parseOutcomes(items) {
@@ -104,20 +136,35 @@ function setup() {
     const file = argv[index + 1];
     const rootIndex = argv.indexOf("--staging-root");
     const root = argv[rootIndex + 1];
-    if (!file || rootIndex === -1 || !root || !path.isAbsolute(root) || !path.isAbsolute(file) ||
-        realpathSync(root) !== realpathSync(path.dirname(file))) throw new Error("invalid_staging_path");
-    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (!file || rootIndex === -1 || !root || !path.isAbsolute(root) || !path.isAbsolute(file)) throw new Error("invalid_staging_path");
+    const stagingRoot = realpathSync(root);
+    if (stagingRoot !== realpathSync(path.dirname(file))) throw new Error("invalid_staging_path");
+    const stagingFile = path.join(stagingRoot, path.basename(file));
+    const fd = openSync(stagingFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     let input;
+    let verified;
     try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.size > 65536) {
+      const stat = fstatSync(fd, { bigint: true });
+      if (!stat.isFile() || stat.uid !== BigInt(process.getuid()) || (stat.mode & 0o077n) || stat.size > 65536n) {
         throw new Error("unsafe_staging_file");
       }
-      input = JSON.parse(readFileSync(fd, "utf8"));
+      verified = stat;
+      const contents = readFileSync(fd, "utf8");
+      try {
+        input = JSON.parse(contents);
+      } catch {
+        throw new Error("invalid_staging_json");
+      }
     } finally {
-      closeSync(fd);
+      try {
+        if (verified) {
+          const current = lstatSync(stagingFile, { bigint: true, throwIfNoEntry: false });
+          if (current?.dev === verified.dev && current.ino === verified.ino) unlinkSync(stagingFile);
+        }
+      } finally {
+        closeSync(fd);
+      }
     }
-    unlinkSync(file);
     for (const key of ["--input-file", "--staging-root"]) argv.splice(argv.indexOf(key), 2);
     if (argv.includes("--cli")) throw new Error("duplicate_cli_input");
     argv.push("--cli", JSON.stringify(input));
@@ -149,6 +196,13 @@ function runStage() {
       return requireOk(call("ledger", [], { plan_path: plan, run_id: state.run_id, iter: iteration, attempt: 1,
         response, entries, ...(finalStatus ? { final_status: finalStatus } : {}) }));
     }
+    function commit(iteration, response, findingHashes, extra = {}) {
+      const result = call("commit-iter", [], {
+        state_path: statePath, iter: iteration, plan_path: plan, finding_hashes: findingHashes,
+        verdict: response.verdict, reviewer_session_id: response.session_id, lock: { slug, session_id: token }, ...extra,
+      });
+      if (result.reason !== "iter_already_committed") requireOk(result);
+    }
 
     if (stage === "review") {
       if (existsSync(pendingPath)) throw new Error("pending_edit_requires_finalize");
@@ -172,10 +226,21 @@ function runStage() {
       const stop = classified ? call("evaluate-stop", [], { ...response, classified: classified.classified,
         settings: state.settings, current_iter: iter, history: state.findings_history }) : { status: response.reason || response.verdict };
       if (stop.action !== "continue") {
+        const polish = ["converged-with-polish", "converged-lenient"].includes(stop.status);
+        const converged = classified && (stop.status === "converged" || polish);
         ledger(response, classified?.ledger_template.map(item => ({
-          ...item, ...(item.action === "applied" ? { action: "deferred", note: stop.status } : {}),
+          ...item, ...(polish ? { action: "advisory", note: stop.status } :
+            item.action === "applied" ? { action: "deferred", note: stop.status } : {}),
         })) || [], stop.status);
-        release();
+        try {
+          if (converged) {
+            commit(iter, response, classified.classified.map(item => item.hash),
+              { polish_advisory: polish ? classified.advisory_plan : [] });
+            requireOk(call("workspace", ["cleanup", "--slug", slug, "--plan", plan]));
+          }
+        } finally {
+          release();
+        }
         return { ok: true, status: stop.status, response, snapshot: snapshot.snapshot };
       }
       const edits = classified.edit_plan.map(item => ({ ...item, range: candidateRange(current, item.location_hint) }));
@@ -193,11 +258,7 @@ function runStage() {
     if (hash(before) !== pending.hash) throw new Error("snapshot_hash_mismatch");
     validateEdits(before, current, pending.edits.filter(item => outcomes.get(item.hash).action === "applied"));
     ledger(pending.response, pending.ledger.map(item => ({ ...item, ...outcomes.get(item.hash) })), undefined, pending.iter);
-    const committed = call("commit-iter", [], {
-      state_path: statePath, iter: pending.iter, plan_path: plan, finding_hashes: pending.edits.map(item => item.hash),
-      verdict: pending.response.verdict, reviewer_session_id: pending.response.session_id, lock: { slug, session_id: token },
-    });
-    if (committed.reason !== "iter_already_committed") requireOk(committed);
+    commit(pending.iter, pending.response, pending.edits.map(item => item.hash));
     unlinkSync(pendingPath);
     return { ok: true, status: "continue", iter: pending.iter };
   } finally {

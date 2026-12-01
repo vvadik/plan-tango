@@ -143,8 +143,6 @@ function main() {
   const cfg = parseHelperJson("load-config.mjs", cfgResult);
   if (cfgResult.exitCode !== 0 || cfg.error) failNoLock(cfg.error || "config_invalid", cfg.detail || cfg.error || cfg._error || "load-config failed");
   const reviewer = cfg.reviewer;
-  if (args.evidence && cfg.reviewer !== "agy") failNoLock("evidence_unsupported", "--evidence is for Antigravity review");
-  if (!reviewer) failNoLock("reviewer_missing", "Select a reviewer before init");
 
   const rootArg = args["repo-root"];
   if (typeof rootArg !== "string" || !path.isAbsolute(rootArg)) {
@@ -166,6 +164,23 @@ function main() {
   if (!validation.ok) failNoLock("plan_invalid", `Plan validation failed: ${validation.reason || validation._error || "unknown"}`);
   const canonicalPlanPath = validation.plan_path;
   const slug = validation.slug;
+  if (args.resume) {
+    const saved = [artifactPath, previousArtifactPath, legacyArtifactPath]
+      .map(resolve => resolve(canonicalPlanPath, "state.json")).find(existsSync);
+    let savedReviewer;
+    if (saved) {
+      try {
+        savedReviewer = JSON.parse(readFileSync(saved, "utf8")).reviewer;
+      } catch (error) {
+        failNoLock("state_invalid_json", "Cannot read saved state " + saved + ": " + error.message);
+      }
+    }
+    if (savedReviewer === "kimi") {
+      failNoLock("removed_reviewer", "The saved state uses Kimi. Start a new run with another reviewer. Saved state: " + saved);
+    }
+  }
+  if (args.evidence && reviewer !== "agy") failNoLock("evidence_unsupported", "--evidence is for Antigravity review");
+  if (!reviewer) failNoLock("reviewer_missing", "Select a reviewer before init");
   const pending = artifactPath(canonicalPlanPath, "pending.json");
   if (!args.resume && existsSync(pending)) failNoLock("pending_edit_requires_resume", "Resume and reconcile the pending plan edit first");
 

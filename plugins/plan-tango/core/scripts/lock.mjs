@@ -41,6 +41,44 @@ function processAlive(pid) {
   }
 }
 
+function acquireGuard(guard) {
+  const busy = () => refuse("lock_busy", { guard_path: guard });
+  const publish = () => temporaryWrite(guard,
+    JSON.stringify({ pid: process.pid, host: hostname(), nonce: randomUUID() }), linkSync);
+  try {
+    publish();
+    return;
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+  const previous = readOptional(guard);
+  if (previous !== null) {
+    let owner;
+    try {
+      owner = JSON.parse(previous);
+    } catch {
+      busy();
+    }
+    if (owner?.host !== hostname() || !Number.isSafeInteger(owner.pid) || owner.pid < 1 || processAlive(owner.pid)) busy();
+
+    // Serialize removals of this generation. The reclaimer is itself a guard
+    // so a crash during reclamation can be recovered by the same protocol.
+    const reclaimer = guard + ".reclaim";
+    acquireGuard(reclaimer);
+    try {
+      if (readOptional(guard) === previous) unlinkSync(guard);
+    } finally {
+      unlinkSync(reclaimer);
+    }
+  }
+  try {
+    publish();
+  } catch (error) {
+    if (error.code === "EEXIST") busy();
+    throw error;
+  }
+}
+
 function makeLock(plan, recovery) {
   const now = new Date().toISOString();
   return {
@@ -128,12 +166,7 @@ function main([command, ...argv]) {
   const guard = artifactPath(args.plan, "lock.guard");
   if (command === "inspect") return operate(command, args, target, guard);
   ensureRunDirectory(args.plan);
-  try {
-    temporaryWrite(guard, JSON.stringify({ pid: process.pid, host: hostname(), nonce: randomUUID() }), linkSync);
-  } catch (error) {
-    if (error.code === "EEXIST") refuse("lock_busy", { guard_path: guard });
-    throw error;
-  }
+  acquireGuard(guard);
   try {
     return operate(command, args, target, guard);
   } finally {

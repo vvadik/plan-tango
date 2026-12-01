@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { clearOutput, emit, head, parseVerdict, probeCommand, readParams, runChildJson, runProcess, tail } from "./common.mjs";
+import { clearOutput, emit, head, parseVerdict, probeCommand, readParams, resolveBinary, runChildJson, runProcess, tail } from "./common.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const JSONL_PARSER = path.join(SCRIPT_DIR, "..", "scripts", "parse-codex-jsonl.mjs");
@@ -16,10 +16,10 @@ export function probe() {
 }
 
 function resolveCodexEntry() {
-  const isWin = process.platform === "win32";
-  const result = spawnSync(isWin ? "where" : "which", ["codex"], { encoding: "utf8" });
+  const command = resolveBinary(id) || id;
+  if (process.platform !== "win32") return { command, prefixArgs: [] };
+  const result = spawnSync("where", [id], { encoding: "utf8" });
   const found = result.status === 0 ? result.stdout.split(/\r?\n/).map((item) => item.trim()).filter(Boolean) : [];
-  if (!isWin && found[0]) return { command: found[0], prefixArgs: [] };
   for (const foundPath of found) {
     const candidate = path.join(path.dirname(foundPath), "node_modules", "@openai", "codex", "bin", "codex.js");
     try {
@@ -28,15 +28,15 @@ function resolveCodexEntry() {
       continue;
     }
   }
-  if (isWin && process.env.APPDATA) {
+  if (process.env.APPDATA) {
     const candidate = path.join(process.env.APPDATA, "npm", "node_modules", "@openai", "codex", "bin", "codex.js");
     try {
       if (statSync(candidate).isFile()) return { command: process.execPath, prefixArgs: [candidate] };
     } catch {
-      return { command: "codex", prefixArgs: [] };
+      return { command, prefixArgs: [] };
     }
   }
-  return { command: "codex", prefixArgs: [] };
+  return { command, prefixArgs: [] };
 }
 
 function buildArgs(params, resumeThreadId) {
@@ -108,7 +108,8 @@ export async function run(params, { verbose = false } = {}) {
   const fallback = false;
   const attempts = 1;
   if (result.spawn_error || result.exit_code !== 0) {
-    return errorResult(resumeId && lostSession(result.stderr) ? "reviewer_session_lost" : "codex_nonzero_exit", {
+    const reason = result.reason || (resumeId && lostSession(result.stderr) ? "reviewer_session_lost" : "codex_nonzero_exit");
+    return errorResult(reason, {
       exit_code: result.exit_code, stderr_tail: tail(cleanStderr(result.stderr)), reviewer_seconds: result.seconds,
     });
   }

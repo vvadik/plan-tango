@@ -114,6 +114,10 @@ function main() {
   const threadChanged = (state.reviewer_session_id ?? null) !== previousThread;
 
   if (typeof input.verdict === "string") state.last_verdict = input.verdict;
+  if (Array.isArray(input.polish_advisory)) {
+    state.polish_advisory = input.polish_advisory;
+    state.polish_only_terminal = input.polish_advisory.length > 0;
+  }
   state.last_known_plan_hash = planHash;
   state.iter = iter;
   state.updated_at = new Date().toISOString();

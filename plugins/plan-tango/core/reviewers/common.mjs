@@ -18,6 +18,24 @@ export function head(value, max = 4096) {
   return !value || value.length <= max ? value || "" : value.slice(0, max);
 }
 
+// Only construct these errors with controlled diagnostics, never reviewer output.
+export class ReviewerDiagnostic extends Error {}
+
+export function reviewerErrorMessage(error) {
+  if (error instanceof ReviewerDiagnostic) return error.message;
+  if (error instanceof SyntaxError) return "Reviewer returned invalid JSON";
+  switch (error?.code) {
+    case "ENOENT": return "Required file or executable is missing";
+    case "EACCES":
+    case "EPERM": return "Permission denied during reviewer setup or output handling";
+    case "ENOSPC": return "No space available for reviewer files";
+    case "ERR_INVALID_URL": return "Reviewer returned an invalid endpoint URL";
+    case "ECONNREFUSED":
+    case "ECONNRESET": return "Connection to the reviewer endpoint failed";
+    default: return "Unexpected error while setting up the reviewer or handling its response";
+  }
+}
+
 export function readParams(filePath) {
   if (!filePath) throw Object.assign(new Error("params path is required"), { reason: "params_missing" });
   let raw;
@@ -48,7 +66,7 @@ export function runProcess(command, args, { cwd, input = "", env = process.env,
     const child = spawn(command, args, { cwd, env, detached: group, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     const output = new StringDecoder("utf8");
     const diagnostics = new StringDecoder("utf8");
-    let stdout = "", stderr = "", reason, killTimer, spawnError, sent = false;
+    let stdout = "", stderr = "", reason, killTimer, spawnError, preflightMessage, sent = false;
     let stdoutBytes = 0, stderrBytes = 0, offset = 0;
     function signal(name) {
       try {
@@ -89,7 +107,8 @@ export function runProcess(command, args, { cwd, input = "", env = process.env,
               clearTimeout(preflight);
               send();
             }
-          } catch {
+          } catch (error) {
+            preflightMessage = reviewerErrorMessage(error);
             return stop("reviewer_profile_unverified");
           }
           offset = newline + 1;
@@ -111,6 +130,7 @@ export function runProcess(command, args, { cwd, input = "", env = process.env,
       process.removeListener("SIGTERM", interrupt);
       resolve({ exit_code: reason ? null : code, stdout: stdout + output.end(),
         stderr: stderr + diagnostics.end(), ...(reason ? { reason } : {}),
+        ...(preflightMessage ? { preflight_message: preflightMessage } : {}),
         ...(spawnError ? { spawn_error: spawnError } : {}),
         seconds: Number(((Date.now() - started) / 1000).toFixed(2)) });
     });
@@ -188,7 +208,7 @@ export function probeCommand(id, command = id, env = process.env) {
 
 export function ndjson(stdout) {
   return stdout.split(/\r?\n/).filter(Boolean).map(line => {
-    if (Buffer.byteLength(line) > 1024 * 1024) throw new Error("NDJSON line is too large");
+    if (Buffer.byteLength(line) > 1024 * 1024) throw new ReviewerDiagnostic("NDJSON line is too large");
     return JSON.parse(line);
   });
 }

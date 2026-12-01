@@ -1,4 +1,4 @@
-import { qualified } from "./qualified.mjs";
+import { qualified, reviewerVersion } from "./qualified.mjs";
 
 const ADAPTERS = Object.freeze({
   codex: "./codex.mjs",
@@ -20,7 +20,7 @@ export async function getReviewer(id) {
 export async function probeReviewer(id, host) {
   const adapter = await getReviewer(id);
   const result = await adapter.probe();
-  const version = result.version?.match(/\b\d+\.\d+\.\d+\b/)?.[0];
+  const version = reviewerVersion(result.version);
   const ready = result.ok && (id === "codex" || qualified(id, host, version));
   return { ...result, ready, ...(result.ok && !ready ? { reason: "reviewer_profile_unverified" } : {}) };
 }

@@ -102,6 +102,7 @@ function mapCli(cli) {
   if (cli.fresh_each === true) output.thread_mode = "fresh";
   if (cli.fast === true) output.service_tier = "fast";
   if (cli.verbose_report_flag === true) output.verbose_report = true;
+  for (const [key, value] of Object.entries(output)) validateValue(key, value, "cli");
   return output;
 }
 

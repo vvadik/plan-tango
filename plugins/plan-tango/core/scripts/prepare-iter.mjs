@@ -70,9 +70,8 @@ function main() {
     fail("input_unreadable", String(error));
   }
   let evidence = "Repository state is available via your tools at cwd. Inspect referenced files when checking claims.";
-  if (args.reviewer === "agy") {
-    evidence = "You have no repository tools. Review the plan and supplied evidence only. If essential evidence is missing, output INSUFFICIENT_CONTEXT: followed by the missing context.\n";
-    const paths = args.evidence || [];
+  if (args.reviewer === "agy" && (args.evidence || []).length) {
+    const paths = args.evidence;
     if (paths.length > 10) fail("evidence_limit", "Select at most ten evidence files");
     let bytes = 0;
     try {

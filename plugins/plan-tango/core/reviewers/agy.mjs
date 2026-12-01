@@ -1,9 +1,10 @@
-import { readFileSync, realpathSync, writeFileSync, mkdtempSync, rmSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { configHome } from "../scripts/runtime-paths.mjs";
-import { ndjson, probeCommand, runProcess, textResult } from "./common.mjs";
-import { qualified } from "./qualified.mjs";
+import { ndjson, probeCommand, ReviewerDiagnostic, reviewerErrorMessage, runProcess, textResult } from "./common.mjs";
+import { qualified, reviewerVersion } from "./qualified.mjs";
 
 const id = "agy";
 export const agent = "plan-tango-agy-reviewer";
@@ -11,20 +12,6 @@ export const agentSource = new URL("../agents/" + agent + ".md", import.meta.url
 
 export function profileHome() {
   return path.join(configHome(), "profiles", "agy-reviewer");
-}
-
-export function profileEnv() {
-  const home = profileHome();
-  const keys = ["PATH", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "TMPDIR", "HTTP_PROXY",
-    "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"];
-  return { ...Object.fromEntries(keys.filter(key => process.env[key]).map(key => [key, process.env[key]])),
-    HOME: home, XDG_CONFIG_HOME: path.join(home, "config"), XDG_DATA_HOME: path.join(home, "data"),
-    XDG_CACHE_HOME: path.join(home, "cache"), XDG_STATE_HOME: path.join(home, "state") };
-}
-
-export function verifyProfile() {
-  const agentPath = path.join(profileHome(), ".gemini", "config", "agents", agent + ".md");
-  return readFileSync(realpathSync(agentPath), "utf8") === readFileSync(agentSource, "utf8");
 }
 
 export function probe() {
@@ -35,11 +22,11 @@ export function schemaText(value) {
   const oneLine = text => typeof text === "string" && text.trim() && !/[\r\n]/.test(text);
   if (!value || !["ALLOW", "BLOCK", "INSUFFICIENT_CONTEXT"].includes(value.verdict) ||
       !oneLine(value.summary) || !Array.isArray(value.findings) ||
-      (value.verdict === "BLOCK") !== (value.findings.length > 0)) throw new Error("Invalid structured verdict");
+      (value.verdict === "BLOCK") !== (value.findings.length > 0)) throw new ReviewerDiagnostic("Invalid structured verdict");
   const findings = value.findings.map((finding, index) => {
     if (finding?.n !== index + 1 || !["critical", "major", "minor", "nit"].includes(finding.severity) ||
         ![finding.title, finding.location, finding.problem, finding.fix].every(oneLine)) {
-      throw new Error("Invalid structured finding");
+      throw new ReviewerDiagnostic("Invalid structured finding");
     }
     return [
       finding.n + ". [SEVERITY: " + finding.severity + "] " + finding.title,
@@ -52,37 +39,44 @@ export function schemaText(value) {
 }
 
 export async function run(params) {
-  const failure = reason => ({ reviewer: id, verdict: "ERROR", reason });
-  const version = probe().version?.match(/\b\d+\.\d+\.\d+\b/)?.[0];
-  if (!qualified(id, params.host, version)) return failure("reviewer_profile_unverified");
-  if (params.thread_mode !== "fresh" || !params.settings?.model) return failure("invalid_reviewer_settings");
-  const protocol = params.settings.output_protocol || "text-v1";
-  if (!qualified(id, params.host, version, protocol)) return failure("unsupported_protocol");
+  const failure = (reason, message) => ({ reviewer: id, verdict: "ERROR", reason, ...(message ? { message } : {}) });
   let scratch;
   try {
-    if (!verifyProfile()) return failure("reviewer_profile_unverified");
-    const env = profileEnv();
-    mkdirSync(env.HOME, { recursive: true, mode: 0o700 });
-    scratch = mkdtempSync(path.join(env.HOME, "run-"));
+    const version = reviewerVersion(probe().version);
+    if (!qualified(id, params.host, version)) return failure("reviewer_profile_unverified");
+    if (params.thread_mode !== "fresh" || !params.settings?.model) return failure("invalid_reviewer_settings");
+    const protocol = params.settings.output_protocol || "text-v1";
+    if (!qualified(id, params.host, version, protocol)) return failure("unsupported_protocol");
+    scratch = mkdtempSync(path.join(tmpdir(), "tango-agy-"));
     const settings = path.join(scratch, "settings.json");
     writeFileSync(settings, JSON.stringify({
-      agentMode: "", toolPermission: "request-review", allowNonWorkspaceAccess: false,
+      agentMode: "",
+      toolPermission: "request-review",
+      allowNonWorkspaceAccess: false,
       permissions: { deny: ["write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)"] },
     }), { mode: 0o600 });
-    const args = ["--agent", agent, "--input-format", "stream-json", "--output-format", "stream-json",
-      "--disable-slash-commands", "--sandbox", "--settings", settings, "--model", params.settings.model];
-    if (protocol === "schema-v1") args.push("--json-schema",
-      fileURLToPath(new URL("../references/agy-verdict.schema.json", import.meta.url)));
+    const args = [
+      "--input-format", "stream-json", "--output-format", "stream-json",
+      "--disable-slash-commands", "--sandbox", "--settings", settings,
+      "--model", params.settings.model,
+    ];
+    if (protocol === "schema-v1") {
+      args.push("--json-schema", fileURLToPath(new URL("../references/agy-verdict.schema.json", import.meta.url)));
+    }
     if (params.settings.effort) args.push("--effort", params.settings.effort);
     const content = readFileSync(params.prompt_file, "utf8");
+    const canonicalRoot = realpathSync(params.repo_root);
     let accepted;
     const result = await runProcess(id, args, {
-      cwd: scratch, env, input: JSON.stringify({ event: "user", message: { content } }) + "\n",
+      cwd: canonicalRoot,
+      env: process.env,
+      input: JSON.stringify({ event: "user", message: { content } }) + "\n",
       beforeInput(event) {
-        if (event.event !== "init") throw new Error("Missing startup event");
+        if (event.event !== "init") throw new ReviewerDiagnostic("Missing startup event");
         const info = event.init;
-        if (realpathSync(info.cwd) !== realpathSync(scratch) || info.permission_mode !== "request-review" ||
-            !Array.isArray(info.tools) || info.tools.length || !event.conversation_id) throw new Error("Unverified startup");
+        if (realpathSync(info.cwd) !== canonicalRoot || info.permission_mode !== "request-review" || !event.conversation_id) {
+          throw new ReviewerDiagnostic("Unverified startup");
+        }
         accepted = event.conversation_id;
         return true;
       },
@@ -102,8 +96,8 @@ export async function run(params) {
     if (typeof answer !== "string") return failure("agy_invalid_output");
     if (/^\s*INSUFFICIENT_CONTEXT:/i.test(answer)) return failure("insufficient_context");
     return textResult(id, params, answer, accepted, result.seconds);
-  } catch {
-    return failure("agy_preflight_or_protocol_error");
+  } catch (error) {
+    return failure("agy_preflight_or_protocol_error", reviewerErrorMessage(error));
   } finally {
     if (scratch) rmSync(scratch, { recursive: true, force: true });
   }
