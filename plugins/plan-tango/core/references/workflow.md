@@ -11,9 +11,11 @@ Build the CLI JSON expected by `load-config.mjs`; use underscores in keys and th
 Before init, run:
 
 ```bash
-node <CORE>/scripts/run-review.mjs --probe-all --host <HOST>
+node <CORE>/scripts/run-review.mjs --probe-all --host <HOST> --directory <confirmed-checkout>
 node <CORE>/scripts/load-config.mjs --merge --host <HOST> --cli '<CLI_JSON>'
 ```
+
+A reviewer is `ready` only when it can start in that checkout. The OpenCode probe checks loopback, a private server and the effective profile there; without `--directory` it reports the binary alone, with `server: not_checked` in `checks`.
 
 If `--reviewer` was supplied, use it. Otherwise use the host adapter's native question mechanism to select a probed reviewer. Recommend `default_reviewer` from the loader. Do not silently choose in an interactive run. In a non-interactive context require `--reviewer` or an explicit host default. On resume, selection must match the saved reviewer; init enforces this.
 
@@ -48,7 +50,7 @@ While `N = state.iter + 1` is at most `state.settings.max_iter`:
    ```
 
 4. Run `node <CORE>/scripts/run-review.mjs --reviewer <REVIEWER> <iterN.params.json>`. Add `--verbose-output` when verbose report needs raw text.
-5. On `ERROR`, print reason and diagnostics, then stop. Authentication errors must name the reviewer's login command. On `MALFORMED`, record the attempt and stop. A further request requires an explicit new attempt.
+5. On `ERROR`, print reason and diagnostics, then stop. Authentication errors must name the reviewer's login command. OpenCode results carry `checks` with one status per stage (`cli`, `auth`, `bind`, `server`, `connect`, `server_version`, `catalog`, `model`, `profile`, `provider_request`, `server_stop`) and a `message` that names the failed stage; print that message as is. Do not retry with wider permissions, another server or another model. On `MALFORMED`, record the attempt and stop. A further request requires an explicit new attempt.
 6. For a valid verdict, pass `{plan_path, findings}` to `apply-fixes.mjs` on stdin. Read `classified`, `edit_plan`, `ledger_template`, and `advisory_plan`.
 7. Call `evaluate-stop.mjs` on stdin with:
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -309,4 +309,238 @@ test("stages finalize handles multi-section, singular, and unmatched location hi
   const finalized = call("stages", "finalize", ...args, "--applied", ids);
   assert.equal(finalized.status, "continue", JSON.stringify(finalized));
   assert.equal(call("stages", "review", ...args).status, "converged");
+});
+
+const fakeOpenCode = path.join(repoRoot, "tests", "fixtures", "fake-opencode.mjs");
+const { qualified } = await import("../plugins/plan-tango/core/reviewers/qualified.mjs");
+const openCodeAccepted = qualified("opencode", "codex", "2.3.2");
+const requireOpenCode = t => {
+  if (!openCodeAccepted) t.skip("OpenCode 2.3.2 is not a qualified codex reviewer on " + process.platform);
+  return openCodeAccepted;
+};
+function gone(pid) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      return error.code === "ESRCH";
+    }
+    spawnSync(process.execPath, ["-e", ""]);
+  }
+  return false;
+}
+
+// The fake CLI sits first on PATH. Its scenario and markers live beside the binary,
+// so the review server's allowlisted environment cannot reach them.
+function opencode(t, scenario, extra = {}) {
+  const context = fixture(t);
+  const bin = path.join(context.root, "bin");
+  mkdirSync(bin);
+  copyFileSync(fakeOpenCode, path.join(bin, "opencode"));
+  chmodSync(path.join(bin, "opencode"), 0o700);
+  writeFileSync(path.join(bin, "scenario"), scenario);
+  const env = { ...context.env, SYNTHETIC_API_KEY: "synthetic-one", ...extra, PATH: bin + path.delimiter + context.env.PATH };
+  for (const key of ["ANTHROPIC_API_KEY"]) if (!(key in extra)) delete env[key];
+  const call = (name, ...args) => {
+    const result = spawnSync(process.execPath, [path.join(scripts, name + ".mjs"), ...args], { env, encoding: "utf8" });
+    assert.ok(result.stdout, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const marker = name => readFileSync(path.join(bin, name), "utf8");
+  const params = model => {
+    const prompt = path.join(context.root, "prompt.txt");
+    writeFileSync(prompt, "Review this fixture plan.");
+    const file = path.join(context.root, "params.json");
+    writeFileSync(file, JSON.stringify({ reviewer: "opencode", host: "codex", repo_root: context.checkout, prompt_file: prompt,
+      output_last_message_file: path.join(context.root, "output.txt"), thread_mode: "fresh", settings: { model } }));
+    return file;
+  };
+  return { ...context, bin, env, call, marker, params };
+}
+
+test("OpenCode review refuses an unqualified binary before any server starts", async t => {
+  const { bin, call, params } = opencode(t, "cli_version_mismatch");
+  const result = call("run-review", "--reviewer", "opencode", params("synthetic/model"));
+  assert.equal(result.reason, "reviewer_profile_unverified");
+  assert.equal(result.checks.cli, "ok");
+  assert.equal(result.checks.qualified, "fail");
+  assert.equal(result.checks.bind, "not_checked");
+  assert.match(result.message, /2\.4\.1/);
+  assert.equal(existsSync(path.join(bin, "serve.args")), false);
+});
+
+test("OpenCode review stops before any server when the selected provider has no credentials", async t => {
+  requireOpenCode(t);
+  const { bin, call, params } = opencode(t, "ok");
+  const result = call("run-review", "--reviewer", "opencode", params("anthropic/claude-x"));
+  assert.equal(result.verdict, "ERROR");
+  assert.equal(result.reason, "opencode_auth_unavailable");
+  assert.equal(result.checks.auth, "fail");
+  assert.equal(result.checks.bind, "not_checked");
+  assert.match(result.message, /ANTHROPIC_API_KEY/);
+  assert.equal(existsSync(path.join(bin, "serve.args")), false);
+  assert.equal(existsSync(path.join(bin, "run.txt")), false);
+});
+
+test("OpenCode review stops before the plan when loopback bind is denied", async t => {
+  requireOpenCode(t);
+  const { checkout, plan, bin, env, call, params } = opencode(t, "bind_denied");
+  const result = call("run-review", "--reviewer", "opencode", params("synthetic/model"));
+  assert.equal(result.verdict, "ERROR");
+  assert.equal(result.reason, "opencode_loopback_bind_denied");
+  for (const stage of ["cli", "qualified", "auth"]) assert.equal(result.checks[stage], "ok", stage);
+  assert.ok(["bind", "server"].some(stage => result.checks[stage] === "fail"), JSON.stringify(result.checks));
+  assert.equal(result.checks.provider_request, "not_checked");
+  assert.match(result.message, /bind|listen/);
+  assert.equal(existsSync(path.join(bin, "run.txt")), false);
+
+  // init refuses for the same reason before it takes a lock or writes a run.
+  const setup = call("stages", "setup", "--host", "codex", "--reviewer", "opencode", "--repo-root", checkout, "--plan-arg", plan,
+    "--cli", JSON.stringify({ model: "synthetic/model" }));
+  assert.equal(setup.abort_reason, "opencode_loopback_bind_denied", JSON.stringify(setup));
+  assert.equal(setup.lock_acquired, false);
+  assert.equal(readFileSync(plan, "utf8"), before);
+  assert.throws(() => readdirSync(env.PLAN_TANGO_HOME), /ENOENT/);
+});
+
+for (const [scenario, model, reason, stage] of [
+  ["server_exit", "synthetic/model", "opencode_server_failed", "server"],
+  ["server_version_mismatch", "synthetic/model", "unsupported_version", "server_version"],
+  ["wrong_location", "synthetic/model", "opencode_location_mismatch", "catalog"],
+  ["missing_model", "synthetic/model", "model_unavailable", "model"],
+  ["no_variant", "synthetic/model#high", "variant_unavailable", "model"],
+  ["bad_permissions", "synthetic/model", "reviewer_profile_unverified", "profile"],
+  ["missing_agent", "synthetic/model", "reviewer_profile_unverified", "profile"],
+  ["client_connect_denied", "synthetic/model", "opencode_loopback_connect_denied", "provider_request"],
+]) {
+  test(`OpenCode review reports ${reason} from the ${stage} check`, async t => {
+    requireOpenCode(t);
+    const sent = scenario === "client_connect_denied";
+    const { bin, call, params } = opencode(t, scenario);
+    const result = call("run-review", "--reviewer", "opencode", params(model));
+    assert.equal(result.verdict, "ERROR", JSON.stringify(result));
+    assert.equal(result.reason, reason, JSON.stringify(result));
+    assert.equal(result.checks[stage], "fail", JSON.stringify(result.checks));
+    assert.equal(result.checks.server_stop, "ok", JSON.stringify(result.checks));
+    assert.equal(result.checks.provider_request, sent ? "fail" : "not_checked");
+    assert.ok(result.message.trim(), "the refusal names its cause");
+    assert.equal(existsSync(path.join(bin, "run.txt")), sent, "the plan leaves only after every check passed");
+  });
+}
+
+test("OpenCode review passes only the selected provider's credentials to its private server", async t => {
+  requireOpenCode(t);
+  const { root, checkout, call, params, marker } = opencode(t, "ok",
+    { SYNTHETIC_API_KEY: "synthetic-one", ANTHROPIC_API_KEY: "synthetic-two", PLAN_TANGO_REVIEW_TIMEOUT_MS: "60000" });
+  const file = params("synthetic/model");
+  const result = call("run-review", "--reviewer", "opencode", file);
+  assert.equal(result.verdict, "BLOCK", JSON.stringify(result));
+  assert.equal(result.reviewer, "opencode");
+  assert.equal(result.checks.provider_request, "ok");
+  assert.equal(result.checks.server_stop, "ok");
+
+  const server = marker("serve.env").split("\n");
+  assert.ok(server.includes("SYNTHETIC_API_KEY") && server.includes("OPENCODE_PASSWORD"));
+  for (const key of ["ANTHROPIC_API_KEY", "PLAN_TANGO_HOME", "PLAN_TANGO_REVIEW_TIMEOUT_MS"]) {
+    assert.equal(server.includes(key), false, key + " reached the review server");
+  }
+  const run = JSON.parse(marker("run.txt"));
+  assert.equal(run.pwd, checkout);
+  assert.ok(run.keys.includes("OPENCODE_PASSWORD"));
+  assert.equal(run.keys.some(key => /API_KEY/.test(key)), false, "the client carries no provider key");
+  assert.deepEqual(run.args.slice(0, 2), ["run", "--server"]);
+  assert.ok(run.args.includes("--archived") && run.args.includes("plan-tango-reviewer"));
+
+  const [home, data, pwd] = marker("serve.home").split("\n");
+  assert.notEqual(home, process.env.HOME);
+  assert.ok(data.startsWith(home) && pwd === checkout);
+  assert.equal(existsSync(home), false, "the private database, log and cache directory is removed");
+  assert.match(marker("serve.args"), /^serve --stdio --hostname 127\.0\.0\.1 --port 0\n$/);
+  // Three readiness calls from the runner, then the client's own health check.
+  assert.match(marker("api.txt"), /^\/api\/info ok\n\/api\/model ok\n\/api\/agent ok\n\/api\/info ok\n$/);
+  assert.equal(marker("prompt.txt"), readFileSync(path.join(root, "prompt.txt"), "utf8"));
+});
+
+test("Codex host completes a BLOCK and ALLOW cycle through the OpenCode reviewer and stops every server", async t => {
+  requireOpenCode(t);
+  const { checkout, plan, call, marker } = opencode(t, "ok", { SYNTHETIC_API_KEY: "synthetic-one" });
+  const setup = call("stages", "setup", "--host", "codex", "--reviewer", "opencode", "--repo-root", checkout, "--plan-arg", plan,
+    "--cli", JSON.stringify({ model: "synthetic/model" }));
+  assert.equal(setup.ok, true, JSON.stringify(setup));
+  const args = ["--plan", plan, "--session", setup.lock_session_id];
+  const review = call("stages", "review", ...args);
+  assert.equal(review.status, "edit_required", JSON.stringify(review));
+  // The verdict waits in pending.json until the host applies the edit.
+  assert.equal(JSON.parse(readFileSync(path.join(path.dirname(setup.state_path), "pending.json"), "utf8")).response.reviewer, "opencode");
+  writeFileSync(plan, before.replace("## Acceptance", "Added verification.\n\n## Acceptance"));
+  assert.equal(call("stages", "finalize", ...args, "--applied", review.edits[0].hash).status, "continue");
+  assert.equal(call("stages", "review", ...args).status, "converged");
+  const state = JSON.parse(readFileSync(setup.state_path, "utf8"));
+  assert.equal(state.iter, 2);
+  assert.equal(state.last_verdict, "ALLOW");
+  assert.equal(call("lock", "inspect", "--plan", plan).present, false);
+  assert.equal(existsSync(setup.workspace_path), false);
+  const servers = marker("serve.pids").trim().split("\n").map(Number);
+  assert.equal(servers.length, 3, "one private server for the init probe and one per iteration");
+  for (const pid of servers) assert.ok(gone(pid), "private server " + pid + " is still running");
+});
+
+test("OpenCode review timeout stops the private server, records the attempt and releases the lock", async t => {
+  requireOpenCode(t);
+  const { checkout, plan, call, marker } = opencode(t, "hang_run",
+    { SYNTHETIC_API_KEY: "synthetic-one", PLAN_TANGO_REVIEW_TIMEOUT_MS: "1000" });
+  const setup = call("stages", "setup", "--host", "codex", "--reviewer", "opencode", "--repo-root", checkout, "--plan-arg", plan,
+    "--cli", JSON.stringify({ model: "synthetic/model" }));
+  assert.equal(setup.ok, true, JSON.stringify(setup));
+  const review = call("stages", "review", "--plan", plan, "--session", setup.lock_session_id);
+  assert.equal(review.status, "reviewer_timeout", JSON.stringify(review));
+  assert.equal(review.response.checks.provider_request, "fail");
+  assert.equal(review.response.checks.server_stop, "ok");
+  const ledger = JSON.parse(readFileSync(path.join(path.dirname(setup.state_path), "ledger.json"), "utf8"));
+  assert.equal(ledger.final_status, "reviewer_timeout");
+  assert.equal(call("lock", "inspect", "--plan", plan).present, false);
+  for (const pid of marker("serve.pids").trim().split("\n").map(Number)) assert.ok(gone(pid), "private server " + pid + " is still running");
+});
+
+test("OpenCode probe reports the binary, the server and the profile separately", async t => {
+  requireOpenCode(t);
+  const { checkout, call } = opencode(t, "ok");
+  const full = call("run-review", "--probe", "--host", "codex", "--reviewer", "opencode", "--directory", checkout);
+  assert.equal(full.ready, true, JSON.stringify(full));
+  assert.deepEqual(full.checks, { cli: "ok", qualified: "not_checked", auth: "not_checked", bind: "ok", server: "ok", connect: "ok",
+    server_version: "ok", catalog: "ok", model: "not_checked", profile: "ok", provider_request: "not_checked", server_stop: "ok" });
+  const binary = call("run-review", "--probe", "--host", "codex", "--reviewer", "opencode");
+  assert.equal(binary.ready, true);
+  assert.equal(binary.checks.server, "not_checked");
+  assert.equal(binary.checks.profile, "not_checked");
+  const denied = opencode(t, "bind_denied");
+  const refused = denied.call("run-review", "--probe", "--host", "codex", "--reviewer", "opencode", "--directory", denied.checkout);
+  assert.equal(refused.ready, false, JSON.stringify(refused));
+  assert.equal(refused.reason, "opencode_loopback_bind_denied");
+});
+
+test("OpenCode model catalog comes from the same private server and names the blocked stage", async t => {
+  const ok = opencode(t, "ok");
+  assert.deepEqual(ok.call("opencode-models", "--repo-root", ok.checkout),
+    { ok: true, models: [{ id: "synthetic/model", variants: ["low", "high"] }] });
+  const denied = opencode(t, "bind_denied");
+  const result = denied.call("opencode-models", "--repo-root", denied.checkout);
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "opencode_loopback_bind_denied");
+  assert.ok(result.message.trim());
+});
+
+test("OpenCode diagnostics redact credentials and classify an unreachable server", async () => {
+  const { diagnostic, opencodeFailure } = await import("../plugins/plan-tango/core/reviewers/opencode.mjs");
+  assert.equal(diagnostic("\u001b[31mError\u001b[0m:  open failed\n  at serve\n"), "Error: open failed at serve");
+  assert.equal(diagnostic("Authorization: Bearer abc.def-123"), "Authorization: [redacted]");
+  assert.equal(diagnostic('OPENCODE_API_KEY="two words" x=1'), "OPENCODE_API_KEY=[redacted] x=1");
+  assert.equal(diagnostic("Failed to start server. Is port 0 in use?"), "Failed to start server. Is port 0 in use?");
+  assert.equal(diagnostic("x".repeat(500)).length, 240);
+  assert.equal(opencodeFailure({ stdout: '{"type":"error","error":{"message":"Could not reach server at http://127.0.0.1:1: EPERM: Was there a typo in the url or port?"}}', stderr: "" }),
+    "opencode_loopback_connect_denied");
+  assert.equal(opencodeFailure({ stdout: '{"type":"error","error":{"message":"Server at http://127.0.0.1:1 rejected the password"}}', stderr: "" }),
+    "opencode_server_auth_failed");
+  assert.equal(opencodeFailure({ stdout: "", stderr: "PlatformError: PermissionDenied: FileSystem.open (/x/opencode.log)" }),
+    "opencode_permission_denied");
 });

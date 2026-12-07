@@ -3,6 +3,13 @@
 All notable changes to plan-tango are documented here.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **OpenCode reviewer starts its own server and proves readiness before the plan leaves the process.** `opencode run --standalone` hid every environment refusal behind `opencode_nonzero_exit`: a sandbox that denies the loopback bind, a global log the CLI could not write, or a server it could not reach. Each attempt now runs one private `opencode serve --stdio` with its own database, log and cache directories, checks loopback, server, binary version, checkout, catalog, model and effective read-only profile on that server, and reports every stage separately with a concrete reason. The private server is stopped and its directory removed on every outcome.
+- The review server receives only the selected provider's credentials. Other providers' keys and inherited `OPENCODE_*` settings stay out, and a missing credential stops the attempt before any server starts.
+- `init` refuses an OpenCode reviewer that cannot start in the confirmed checkout before it takes a lock. `doctor` and `--probe` report the binary, the server and the profile separately; `opencode-models.mjs` names the blocked stage.
+
 ## [0.8.0] — 2026-11-11
 
 ### Added

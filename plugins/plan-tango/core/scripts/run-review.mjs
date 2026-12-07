@@ -22,7 +22,7 @@ function parseArgs(argv) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args["probe-all"]) {
-    emit({ ok: true, reviewers: await probeReviewers(args.host) });
+    emit({ ok: true, reviewers: await probeReviewers(args.host, args.directory) });
     return;
   }
   const reviewerId = args.reviewer;
@@ -33,7 +33,7 @@ async function main() {
   try {
     const reviewer = await getReviewer(reviewerId);
     if (args.probe) {
-      emit(await probeReviewer(reviewerId, args.host));
+      emit(await probeReviewer(reviewerId, args.host, args.directory));
       return;
     }
     const params = readParams(args._[0]);

@@ -71,12 +71,12 @@ function main() {
   const checks = [];
   try {
     checks.push(check("reviewer_cli", () => {
-      const result = run("run-review.mjs", ["--probe-all", "--host", args.host]);
+      const result = run("run-review.mjs", ["--probe-all", "--host", args.host, "--directory", temp]);
       assert(result.status === 0 && result.parsed?.ok, "Reviewer probe failed");
       const unavailable = result.parsed.reviewers.filter((item) => !item.ready && item.reviewer === args.reviewer);
       return {
         detail: result.parsed.reviewers.map((item) => `${item.reviewer}=${item.version || "unavailable"}${item.reason ? " (" + item.reason + ")" : ""}`).join(", "),
-        ...(unavailable.length ? { ok: false, detail: `Unavailable reviewers: ${unavailable.map((item) => `${item.reviewer}: ${item.error || item.reason}`).join("; ")}` } : {}),
+        ...(unavailable.length ? { ok: false, detail: `Unavailable reviewers: ${unavailable.map((item) => `${item.reviewer}: ${item.message || item.error || item.reason}`).join("; ")}` } : {}),
       };
     }));
 

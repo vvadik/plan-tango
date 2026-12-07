@@ -184,13 +184,15 @@ function main() {
   const pending = artifactPath(canonicalPlanPath, "pending.json");
   if (!args.resume && existsSync(pending)) failNoLock("pending_edit_requires_resume", "Resume and reconcile the pending plan edit first");
 
-  const probeResult = runHelper("run-review.mjs", ["--probe", "--host", host, "--reviewer", reviewer]);
+  // The probe runs in the confirmed checkout, so a reviewer that needs loopback or a
+  // private server is refused here with its reason, before any lock or state exists.
+  const probeResult = runHelper("run-review.mjs", ["--probe", "--host", host, "--reviewer", reviewer, "--directory", repoRoot]);
   const probe = parseHelperJson("run-review.mjs --probe", probeResult);
   if (probeResult.exitCode !== 0 || !probe.ok) {
     failNoLock("reviewer_cli_missing", `${reviewer} CLI is unavailable: ${probe.error || probe.message || probe._error || "probe failed"}`);
   }
 
-  if (!probe.ready) failNoLock(probe.reason || "reviewer_unavailable", "The selected reviewer is not qualified for this host");
+  if (!probe.ready) failNoLock(probe.reason || "reviewer_unavailable", probe.message || "The selected reviewer is not qualified for this host");
   const relativeRuntime = path.relative(repoRoot, artifactPath(canonicalPlanPath, "state.json"));
   if (!relativeRuntime.startsWith(".." + path.sep) && !path.isAbsolute(relativeRuntime)) {
     failNoLock("runtime_inside_checkout", "PLAN_TANGO_HOME must put the runtime outside the checkout");
